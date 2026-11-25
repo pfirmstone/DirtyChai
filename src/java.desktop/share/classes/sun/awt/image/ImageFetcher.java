@@ -26,12 +26,17 @@
 package sun.awt.image;
 
 import java.util.Vector;
+import sun.awt.AppContext;
 
 /**
   * An ImageFetcher is a thread used to fetch ImageFetchable objects.
   * Once an ImageFetchable object has been fetched, the ImageFetcher
   * thread may also be used to animate it if necessary, via the
   * startingAnimation() / stoppingAnimation() methods.
+  *
+  * There can be up to FetcherInfo.MAX_NUM_FETCHERS_PER_APPCONTEXT
+  * ImageFetcher threads for each AppContext.  A per-AppContext queue
+  * of ImageFetchables is used to track objects to fetch.
   *
   * @author Jim Graham
   * @author Fred Ecks
@@ -148,6 +153,7 @@ class ImageFetcher extends Thread {
                         info.numWaiting++;
                         info.waitList.wait(end - now);
                     } catch (InterruptedException e) {
+                        // A normal occurrence as an AppContext is disposed
                         return null;
                     } finally {
                         info.numWaiting--;
@@ -302,8 +308,7 @@ class ImageFetcher extends Thread {
          // the AppContext's ThreadGroup
          fetcherThreadGroup = appContext.getThreadGroup();
        }
-       final ThreadGroup fetcherGroup = threadGroup;
-
+       final ThreadGroup fetcherGroup = fetcherThreadGroup;
 
        java.security.AccessController.doPrivileged(
            new java.security.PrivilegedAction<Object>() {
@@ -329,13 +334,12 @@ class ImageFetcher extends Thread {
 }
 
 /**
-  * The FetcherInfo class encapsulates the ImageFetcher
+  * The FetcherInfo class encapsulates the per-AppContext ImageFetcher
   * information.  This includes the array of ImageFetchers, as well as
   * the queue of ImageFetchable objects.
   */
 class FetcherInfo {
-    static final int MAX_NUM_FETCHERS = 4;
-    static final FetcherInfo FETCHER_INFO = new FetcherInfo();
+    static final int MAX_NUM_FETCHERS_PER_APPCONTEXT = 4;
 
     Thread[] fetchers;
     int numFetchers;
@@ -343,13 +347,25 @@ class FetcherInfo {
     Vector<ImageFetchable> waitList;
 
     private FetcherInfo() {
-        fetchers = new Thread[MAX_NUM_FETCHERS];
+        fetchers = new Thread[MAX_NUM_FETCHERS_PER_APPCONTEXT];
         numFetchers = 0;
         numWaiting = 0;
         waitList = new Vector<>();
     }
 
+    /* The key to put()/get() the FetcherInfo into/from the AppContext. */
+    private static final Object FETCHER_INFO_KEY =
+                                        new StringBuffer("FetcherInfo");
+
     static FetcherInfo getFetcherInfo() {
-        return FETCHER_INFO;
+        AppContext appContext = AppContext.getAppContext();
+        synchronized(appContext) {
+            FetcherInfo info = (FetcherInfo)appContext.get(FETCHER_INFO_KEY);
+            if (info == null) {
+                info = new FetcherInfo();
+                appContext.put(FETCHER_INFO_KEY, info);
+            }
+            return info;
+        }
     }
 }
