@@ -516,6 +516,7 @@ java/lang/invoke/lambda/LambdaAccessControlDoPrivilegedTest.java        generic-
 #java/lang/System/LoggerFinder/internal/LoggerBridgeTest/LoggerBridgeTest.java                           generic-all
 #java/lang/System/LoggerFinder/internal/LoggerFinderLoaderTest/LoggerFinderLoaderTest.java               generic-all
 java/lang/ClassLoader/securityManager/ClassLoaderTest.java      8168423 generic-all
+java/lang/ProcessBuilder/PipelineLeaksFD.java                   8375585 generic-all
 
 ############################################################################
 
