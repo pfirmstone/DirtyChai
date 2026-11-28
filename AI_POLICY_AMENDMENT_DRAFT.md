@@ -166,7 +166,9 @@ change in the commit message.
 #### 4.2.10 Pilot cap
 
 Until the Project Lead extends it in writing, Zone T-U is limited to **at most five tests**, chosen
-from one failure class (suggested: tests that fail only on `resource.bundle.debug`). After the pilot,
+from one failure class in which the gap is in the test's **own** policy fixture. Do not pilot on a
+failure whose fix lies in a production or shared policy (for example the default java.base policy or
+the jtreg harness policy): those stay human-authored, so moving the test would not fix it. After the pilot,
 review: were assertion maps and mutations recorded, did the manifest catch anything at a merge, and
 did the failure rate in `tierAI_migrating` fall.
 
