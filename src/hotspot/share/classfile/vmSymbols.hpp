@@ -495,7 +495,7 @@ class SerializeClosure;
   template(defineOrCheckPackage_name,                 "defineOrCheckPackage")                     \
   template(defineOrCheckPackage_signature,            "(Ljava/lang/String;Ljava/util/jar/Manifest;Ljava/net/URL;)Ljava/lang/Package;") \
   template(getProtectionDomain_name,                  "getProtectionDomain")                      \
-  template(getProtectionDomain_signature,             "(Ljava/security/CodeSource;)Ljava/security/ProtectionDomain;") \
+  template(getProtectionDomain_signature,             "(Ljava/security/CodeSource;[Ljava/security/Principal;)Ljava/security/ProtectionDomain;") \
   template(java_lang_Integer_array_signature,         "[Ljava/lang/Integer;")                     \
   template(java_lang_Long_array_signature,            "[Ljava/lang/Long;")                        \
   template(java_lang_Character_array_signature,       "[Ljava/lang/Character;")                   \

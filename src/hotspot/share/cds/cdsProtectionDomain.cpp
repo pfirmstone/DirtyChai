@@ -224,14 +224,16 @@ Handle CDSProtectionDomain::get_protection_domain_from_classloader(Handle class_
   Handle cs = JavaCalls::construct_new_instance(vmClasses::CodeSource_klass(),
                   vmSymbols::url_code_signer_array_void_signature(),
                   url, Handle(), CHECK_NH);
-
+  // Principal
+  Handle principal;
+  
   // protection_domain = SecureClassLoader.getProtectionDomain(cs);
   Klass* secureClassLoader_klass = vmClasses::SecureClassLoader_klass();
   JavaValue obj_result(T_OBJECT);
   JavaCalls::call_virtual(&obj_result, class_loader, secureClassLoader_klass,
                           vmSymbols::getProtectionDomain_name(),
                           vmSymbols::getProtectionDomain_signature(),
-                          cs, CHECK_NH);
+                          cs, principal, CHECK_NH);
   return Handle(THREAD, obj_result.get_oop());
 }
 

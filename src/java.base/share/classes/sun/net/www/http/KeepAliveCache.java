@@ -67,7 +67,9 @@ public class KeepAliveCache
     private static final int userKeepAliveServer;
     private static final int userKeepAliveProxy;
 
-    static final PlatformLogger logger = HttpURLConnection.getHttpLogger();
+    private static class LoggerHolder {
+        static final PlatformLogger LOGGER = HttpURLConnection.getHttpLogger();
+    }
 
     @SuppressWarnings("removal")
     static int getUserKeepAliveSeconds(String type) {
@@ -328,10 +330,10 @@ public class KeepAliveCache
                 return null; // all connections stale - will be cleaned up later
             } else {
                 pollFirst();
-                if (KeepAliveCache.logger.isLoggable(PlatformLogger.Level.FINEST)) {
+                if (KeepAliveCache.LoggerHolder.LOGGER.isLoggable(PlatformLogger.Level.FINEST)) {
                     String msg = "cached HttpClient was idle for "
                             + Long.toString(currentTime - e.idleStartTime);
-                    KeepAliveCache.logger.finest(msg);
+                    KeepAliveCache.LoggerHolder.LOGGER.finest(msg);
                 }
                 return e.hc;
             }

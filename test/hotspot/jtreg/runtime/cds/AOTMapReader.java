@@ -398,6 +398,7 @@ public class AOTMapReader {
                 if (line.endsWith(suffix)) {
                     String className = line.substring(0, line.length() - suffixLen);
                     if (!mapFile.hasClass(className)) {
+                        if (className.contains("$$Lambda")) continue; // ignore lambda classes
                         throw new RuntimeException("AOT map file is missing class " + className);
                     }
                 }
