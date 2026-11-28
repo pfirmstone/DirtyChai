@@ -131,29 +131,8 @@ extends SecurityManager implements CachingSecurityManager {
     }
     
     private CombinerSecurityManager(boolean check){
-        super(); //checked the permission to create a SecurityManager.
-	/* Get the policy & refresh, in case it hasn't been initialized. 
-         * While there is no SecurityManager,
-         * no policy checks are performed, however the policy must be in a
-         * constructed working state, before the SecurityManager is set,
-         * otherwise the Policy, if it's a non jvm policy, won't have permission
-         * to read the properties and files it needs in order to be constructed.
-	 * 
-	 * Note: we don't want the sun policy provider by default because it
-	 *	 cannot parse httpmd policy grants that don't have a message
-	 *	 digest, only use it if specifically requested.
-         */
-	String policy_provider = System.getProperty("policy.provider");
-	if (policy_provider == null || "sun.security.provider.PolicyFile".equals(policy_provider) )
-	{
-	    try {
-		Policy.setPolicy(new ConcurrentPolicyFile());
-	    } catch (PolicyInitializationException ex) {
-		throw new ExceptionInInitializerError(ex);
-	    }
-	}
-//        Policy policy = java.security.Policy.getPolicy(); 
-	// Get context before this becomes a SecurityManager.
+        super(); //checked the permission to create a SecurityManager & init policy.
+        // Get context before this becomes a SecurityManager.
         SMConstructorContext = AccessController.getContext();
         ProtectionDomain [] context = new ProtectionDomain[1];
         privilegedDomain = this.getClass().getProtectionDomain();
@@ -175,26 +154,17 @@ extends SecurityManager implements CachingSecurityManager {
         // reduce the wait on network IO.
         executor = Executors.newVirtualThreadPerTaskExecutor();
         permCompare = RC.comparator(new PermissionComparator());
-        // This is to avoid unnecessarily refreshing the policy.
-//        Permission createAccPerm = new SecurityPermission("createAccessControlContext");
-//	if (!policy.implies(context[0], createAccPerm)) policy.refresh();
-        /* Bug ID: 7093090 Reduce synchronization in java.security.Policy.getPolicyNoCheck
-         * This bug may cause contention between ProtectionDomain implies
-         * calls, also it could be a point of attack for Denial of service,
-         * since the lock used is a static class lock.  This bug has been fixed
-         * in jdk8(b15).
-         */
-	/* The following ensures the classes we need are loaded early to avoid
-	 * class loading deadlock during permission checks */
-	try {
-	    checkPermission(new RuntimePermission("setIO"), SMPrivilegedContext);
-	} catch (ExceptionInInitializerError er){
-	    Error e = new ExceptionInInitializerError(
-		"All domains on stack when starting a security manager must have AllPermission");
-	    e.initCause(er);
-	    throw e;
-	}
-	constructed = true;
+	    /* The following ensures the classes we need are loaded early to avoid
+	     * class loading deadlock during permission checks */
+	    try {
+	        checkPermission(new RuntimePermission("setIO"), SMPrivilegedContext);
+	    } catch (ExceptionInInitializerError er){
+	        Error e = new ExceptionInInitializerError(
+		    "All domains on stack when starting a security manager must have AllPermission");
+	        e.initCause(er);
+	        throw e;
+	    }
+	    constructed = true;
     }
     
     /**

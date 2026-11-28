@@ -37,6 +37,7 @@ import java.security.AccessControlContext;
 import java.security.AccessController;
 import java.security.Permission;
 import java.security.PrivilegedAction;
+import java.security.Policy;
 import java.security.Security;
 import java.security.SecurityPermission;
 import java.util.HashSet;
@@ -338,6 +339,14 @@ public class SecurityManager {
      */
     public SecurityManager() {
         this(check());
+        /* Get the policy, in case it hasn't been initialized. 
+        * While there is no SecurityManager,
+        * no policy checks are performed, however the policy must be in a
+        * constructed working state, before the SecurityManager is set,
+        * otherwise the Policy, if it's a non jvm policy, won't have permission
+        * to read the properties and files it needs in order to be constructed.
+        */
+        Policy.getPolicy();
     }
     
     private static boolean check(){
