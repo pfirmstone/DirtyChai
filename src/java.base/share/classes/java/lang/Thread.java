@@ -840,7 +840,7 @@ public class Thread implements Runnable {
         if (acc != null) {
             this.inheritedAccessControlContext = acc;
         } else {
-            this.inheritedAccessControlContext = AccessController.getContext();
+            this.inheritedAccessControlContext = AccessController.getStackContext();
         }
 
         // Scoped subject should only propagate to virtual threads, not platform threads, for fail closed behaviour.
@@ -1693,7 +1693,7 @@ public class Thread implements Runnable {
         Objects.requireNonNull(task);
         SecurityManager sm = System.getSecurityManager();
         if (sm != null) sm.checkPermission(new RuntimePermission("createVirtualThread"));
-        var thread = ThreadBuilders.newVirtualThread(null, null, 0, task, AccessController.getContext());
+        var thread = ThreadBuilders.newVirtualThread(null, null, 0, task, AccessController.getStackContext());
         thread.start();
         return thread;
     }

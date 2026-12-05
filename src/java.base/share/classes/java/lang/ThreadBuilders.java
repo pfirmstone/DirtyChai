@@ -183,7 +183,7 @@ class ThreadBuilders {
             String name = nextThreadName();
             SecurityManager sm = System.getSecurityManager();
             if (sm != null) sm.checkPermission(new RuntimePermission("createPlatformThread"));
-            var thread = new Thread(group, name, characteristics(), task, stackSize, AccessController.getContext());
+            var thread = new Thread(group, name, characteristics(), task, stackSize, AccessController.getStackContext());
             if (daemonChanged)
                 thread.daemon(daemon);
             if (priority != 0)
@@ -206,7 +206,7 @@ class ThreadBuilders {
             SecurityManager sm = System.getSecurityManager();
             if (sm != null) sm.checkPermission(new RuntimePermission("createPlatformThread"));
             return new PlatformThreadFactory(group, name(), counter(), characteristics(),
-                    daemonChanged, daemon, priority, stackSize, uncaughtExceptionHandler(), AccessController.getContext());
+                    daemonChanged, daemon, priority, stackSize, uncaughtExceptionHandler(), AccessController.getStackContext());
         }
 
     }
@@ -257,7 +257,7 @@ class ThreadBuilders {
             Objects.requireNonNull(task);
             SecurityManager sm = System.getSecurityManager();
             if (sm != null) sm.checkPermission(new RuntimePermission("createVirtualThread"));
-            var thread = newVirtualThread(scheduler, nextThreadName(), characteristics(), task, AccessController.getContext());
+            var thread = newVirtualThread(scheduler, nextThreadName(), characteristics(), task, AccessController.getStackContext());
             UncaughtExceptionHandler uhe = uncaughtExceptionHandler();
             if (uhe != null)
                 thread.uncaughtExceptionHandler(uhe);
@@ -276,7 +276,7 @@ class ThreadBuilders {
             SecurityManager sm = System.getSecurityManager();
             if (sm != null) sm.checkPermission(new RuntimePermission("createVirtualThread"));
             return new VirtualThreadFactory(scheduler, name(), counter(), characteristics(),
-                    uncaughtExceptionHandler(), AccessController.getContext());
+                    uncaughtExceptionHandler(), AccessController.getStackContext());
         }
     }
 

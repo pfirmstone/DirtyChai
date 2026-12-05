@@ -942,7 +942,10 @@ public final class AccessController {
      * This method takes a "snapshot" of the current calling context, which
      * includes the current thread's inherited {@code AccessControlContext}
      * and any limited privilege scope, and places it in an
-     * {@code AccessControlContext} object.
+     * {@code AccessControlContext} object.  this method also captures
+     * the principals from the current {@code Subject} if there is one, and adds them to the
+     * domains in the returned {@code AccessControlContext}.
+     *
      * This context may then be checked at a later point, possibly in another thread.
      *
      * @see AccessControlContext
@@ -957,12 +960,9 @@ public final class AccessController {
         if (acc == null) {
             // all we had was privileged system code. We don't want
             // to return null though, so we construct a real ACC.
-            // We can't build an AccessControlContext without causing
-            // an Error during initialization of VM, when using StackWalker 
-            // getContext implementation.
             return AccessControlContext.create(null, true);
         } else {
-            acc = acc.optimize();
+            acc = acc.optimize(); // Optimise and cache the result for future calls
             // If we want scoped subjects to be first class participants
             // If this context is used in Subject.doAs, the SubjectDomainCombiner
             // will be replaced.
@@ -981,7 +981,32 @@ public final class AccessController {
                 }
                 acc = AccessControlContext.create(combined, privileged, existing, acc.isPrivileged());
             }
-            return acc;
+            return acc; 
+        }
+    }
+
+    /**
+     * This method takes a "snapshot" of the current calling context, which
+     * includes the current thread's inherited {@code AccessControlContext}
+     * and any limited privilege scope, and places it in an
+     * {@code AccessControlContext} object.  The current Subject is not captured by
+     * this method, and so the returned {@code AccessControlContext} will not
+     * contain any Principals from the current Subject.
+     * 
+     * This context may then be checked at a later point, possibly in another thread.
+     *
+     * @see AccessControlContext
+     *
+     * @return the {@code AccessControlContext} based on the current context.
+     */
+    public static AccessControlContext getStackContext() {
+        AccessControlContext acc = getStackAccessControlContext();
+        if (acc == null) {
+            // all we had was privileged system code. We don't want
+            // to return null though, so we construct a real ACC.
+            return AccessControlContext.create(null, true);
+        } else {
+            return acc.optimize();
         }
     }
 
