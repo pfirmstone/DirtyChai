@@ -776,7 +776,7 @@ public class Thread implements Runnable {
     
     Thread(ThreadGroup g, String name, int characteristics, Runnable task,
            long stackSize, AccessControlContext acc, boolean canCreatePlatformThread) {
-        this(g, name, 0, task, stackSize, acc);
+        this(g, name, characteristics, task, stackSize, acc);
     }
 
     /**
