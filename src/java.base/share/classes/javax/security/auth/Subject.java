@@ -57,7 +57,8 @@ import sun.security.util.ResourcesMgr;
  *   <dd>Represents an authenticated end-user or service caller, typically obtained
  *       from a {@link javax.security.auth.login.LoginContext}.  User identity is
  *       scoped to a thread for the duration of a call via {@link #callAs(Subject,
- *       Callable)} and is carried as a {@link ScopedValue}. When policy grants
+ *       Callable)} or {@link #callAs(Callable, UserSubject...)} and is carried as
+ *       a {@link ScopedValue}. When policy grants
  *       require specific {@link java.security.Principal}s, the user subject bound by
  *       {@code callAs} determines which principal-scoped grants apply.</dd>
  * </dl>
@@ -67,7 +68,12 @@ import sun.security.util.ResourcesMgr;
  * <p> Use {@link #callAs(Subject, Callable)} for user identity.  It binds the
  * subject as a {@link ScopedValue} without taking an
  * {@link java.security.AccessControlContext} snapshot, so it is lightweight,
- * nestable, and compatible with virtual threads.
+ * nestable, briefly, a VirtualThread spawned during the call will inherit the current
+ * Subject, and the Subject's Principals are available to any
+ * {@code AccessController.getContext()} calls made during the call.  Platform threads
+ * spawned during the call do not inherit the current Subject; they must explicitly
+ * call {@code callAs} if they require the same subject to be current. or utilise
+ * StructuredTaskScope to do so.
  *
  * <p> Use {@link #doAs(Subject, java.security.PrivilegedAction)} for workload
  * identity (plain {@code Subject}, not {@code UserSubject} or {@code WorkerSubject}).
@@ -81,7 +87,7 @@ import sun.security.util.ResourcesMgr;
  * <p> The following methods are retained for backward compatibility with legacy code
  * but should not be used in new code:
  * <ul>
- *   <li>{@link #getSubject(AccessControlContext)} — use {@link #current()} instead.
+ *   <li>{@link #getSubject(AccessControlContext)} — use {@link #current()} or {@link #currentAll} instead.
  *   <li>{@link #doAs(Subject, java.security.PrivilegedAction)} — use
  *       {@link #callAs(Subject, Callable)} for user identity.
  *   <li>{@link #doAs(Subject, java.security.PrivilegedExceptionAction)} — same.
@@ -345,8 +351,6 @@ public sealed class Subject permits WorkerSubject, UserSubject {
 
     private static final ScopedValue<Subject []> SCOPED_SUBJECT =
             ScopedValue.newInstance();
-    
-    private static final ScopedValue<Boolean> STACK_CONTEXT = ScopedValue.newInstance();
 
     /**
      * Returns the primary {@link UserSubject} bound to the current thread, or
@@ -432,7 +436,6 @@ public sealed class Subject permits WorkerSubject, UserSubject {
     }
     
     static Subject [] currentAllNoCheck() {
-        if (STACK_CONTEXT.isBound()) return NO_SUBJECTS; // Prevents principal injection in AccessController.getContext
         Subject [] subject = NoCheck.current();
         return subject != null && subject.length > 0 ? subject.clone() : NO_SUBJECTS;
     }
@@ -503,25 +506,32 @@ public sealed class Subject permits WorkerSubject, UserSubject {
      * <strong>Thread propagation</strong>
      *
      * <p> Any VirtualThread spawned during the execution of {@code action} will
-     * inherit the current subject, which is re-established as a
-     * {@link ScopedValue} binding for the duration of the spawned VirtualThread's
-     * task. This ensures that principal-scoped policy grants apply consistently
-     * to child VirtualThreads without requiring explicit propagation by the caller.
+     * inherit the current subject, which is caputured when the thread is
+     * constructred and re-established as a {@link ScopedValue} binding for
+     * the duration of the spawned VirtualThread's task.  It's lifetime can be
+     * extended past the initiating callAs call. This ensures that principal-scoped
+     * policy grants apply consistently to child VirtualThreads without requiring
+     * explicit propagation by the caller.
      *
-     * The inherited subject is active for exactly the lifetime of the spawned VirtualThread.
+     * <p>The inherited subject is active for exactly the lifetime of the spawned VirtualThread.
      *
      * <p> Note that this propagation behaviour differs from the OpenJDK
      * reference implementation, in which the user {@code Subject} established
      * by {@code callAs} is not propagated to threads started with
      * {@code new Thread(...).start()} outside of a
-     * {@link java.util.concurrent.StructuredTaskScope}. In this implementation,
-     * propagation occurs for all spawned threads regardless of whether structured
-     * concurrency is used.
+     * {@link java.util.concurrent.StructuredTaskScope}. 
      *
-     * <p> Tasks submitted to an {@link java.util.concurrent.Executor} do not
+     * <p> With the exception of {@link java.util.concurrent.Executors#newVirtualThreadPerTaskExecutor},
+     * tasks submitted to an {@link java.util.concurrent.Executor} do not otherwise
      * inherit the current subject; the {@link ScopedValue} binding is not in
-     * effect in the worker thread, and the submitted task should explicitly call
-     * {@code callAs} if it requires the same subject to be current.
+     * effect in the worker thread, use {@link java.util.concurrent.Executors#newVirtualThreadPerTaskExecutor}
+     * if it requires the same subject to be current.  This feature is not available for
+     * Platform threads, which do not inherit the current subject and must explicitly call
+     * {@code callAs} if they require the same subject to be current.
+     *
+     * <p> Divergence: OpenJDK does not propagate the current Subject to any child threads, whether Platform or Virtual, unless
+     * the child thread is created within a StructuredTaskScope.  DirtyChai propagates the current
+     * Subject to all child VirtualThreads constructed during an action, regardless of whether StructuredTaskScope is used.
      *
      * <p> If a security manager is installed, the caller must have
      * {@link AuthPermission}{@code ("callAs")} to invoke this method.
@@ -578,7 +588,8 @@ public sealed class Subject permits WorkerSubject, UserSubject {
      * @param action  the code to execute; must not be null
      * @param subject zero or more UserSubject instances; must not be null;
      *                no element may be null, the array may be empty so
-     *                no subject is set.
+     *                no subject is set.  The array is defensively copied
+     *                to prevent external mutation.
      *
      * @param <T>     the type of value returned by {@code action.call()}
      *
@@ -593,9 +604,9 @@ public sealed class Subject permits WorkerSubject, UserSubject {
         throws CompletionException {
         Objects.requireNonNull(action, "action");
         Objects.requireNonNull(subject, "subjects");
+        subject = subject.clone(); // defensive copy to avoid external mutation.
         for (int i = 0; i < subject.length; i++) {
-            Objects.requireNonNull(subject[i],
-                "subjects[" + i + "] must not be null");
+            Objects.requireNonNull(subject[i], "subjects[" + i + "] must not be null");
             if (!subject[i].isReadOnly()) throw new IllegalArgumentException("Subjects must be read only");
         }
         java.lang.SecurityManager sm = System.getSecurityManager();
@@ -609,7 +620,7 @@ public sealed class Subject permits WorkerSubject, UserSubject {
      * An empty UserSubject array constant for use when no UserSubject is present.  This avoids
      * the need to allocate a new empty array each time an empty Subject array is needed.
      */
-    public static final UserSubject [] NO_USER_SUBECT = new UserSubject[0];
+    public static final UserSubject [] NO_USER_SUBJECT = new UserSubject[0];
     static final Subject[] NO_SUBJECTS = new Subject[0];
 
     /**
@@ -626,6 +637,8 @@ public sealed class Subject permits WorkerSubject, UserSubject {
             final Subject ... subject) throws CompletionException {
         try {
             return ScopedValue.where(SCOPED_SUBJECT, subject).call(action::call);
+        } catch (RuntimeException e){
+            throw e;
         } catch (Exception e) {
             throw new CompletionException(e);
         }
@@ -647,57 +660,18 @@ public sealed class Subject permits WorkerSubject, UserSubject {
     }
 
     /**
-     * Performs work as a particular {@code Subject}.
+     * Legacy compatibility method to execute a {@code PrivilegedAction} with
+     * a given {@code Subject}.
      *
-     * Executes a {@code PrivilegedAction} with {@code subject} as the current subject
-     * for the duration of the call on the current thread.
-     *
-     * <p> This is a method for executing code under the identity
-     * of a user {@code Subject} obtained from a {@link javax.security.auth.login.LoginContext}.
-     * When a {@link java.security.Policy} grants permissions based on both code
-     * source and {@code Principal}s, binding a {@code Subject} via this method
-     * will affect the permissions available during the execution of {@code action}
-     * — grants that require the presence of specific {@code Principal}s will apply
-     * only when a matching {@code Subject} is current.
-     *
-     * <p> Unlike {@link #callAs(Subject, Callable)}, this method does
-     * establish a privileged execution boundary; an {@code AccessControlContext}
-     * snapshot is taken, this method doesn't capture the current Thread's {@link ScopedValue}
-     * Subject Principal's. The {@link ScopedValue} Subject 
-     * for the duration of {@code action}, remains available across any 
-     * {@code AccessController.doPrivileged} calls made within {@code action}. 
-     *
-     * <p> This method is intended for user identity. 
-     *
-     * <strong>Thread propagation</strong>
-     *
-     * <p> Any threads spawned during the execution of {@code action} will
-     * inherit the current subject, which is re-established as a
-     * {@link ScopedValue} binding for the duration of the spawned thread's
-     * task. This ensures that principal-scoped policy grants apply consistently
-     * to child threads without requiring explicit propagation by the caller.
-     * The inherited subject is active for exactly the lifetime of the spawned
-     * task and cannot leak beyond it.
-     *
-     * <p> Note that this propagation behaviour differs from the OpenJDK
-     * reference implementation, in which the user {@code Subject} established
-     * by {@code callAs} is not propagated to threads started with
-     * {@code new Thread(...).start()} outside of a
-     * {@link java.util.concurrent.StructuredTaskScope}. In this implementation,
-     * propagation occurs for all spawned threads regardless of whether structured
-     * concurrency is used.
-     *
-     * <p> Tasks submitted to an {@link java.util.concurrent.Executor} do not
-     * inherit the current subject; the {@link ScopedValue} binding is not in
-     * effect in the worker thread, and the submitted task should explicitly call
-     * {@code callAs} if it requires the same subject to be current.
-     *
-     * <p> If a security manager is installed, the caller must have
-     * {@link AuthPermission}{@code ("callAs")} to invoke this method.
-     *
-     * <p> If {@code subject} is read-only, its identity is efficiently available
-     * to authorization checks without synchronization overhead.
-     * 
+     * <p> This method is retained for backward compatibility with legacy code
+     * but should not be used in new code.  Use {@link #callAs(Subject, Callable)} instead.
+
+     * <p> Essentially the same as {@link #callAs(Subject, Callable)} except
+     * that the action is expressed as a {@link PrivilegedAction}, permitting
+     * the action to be run with a privileged execution boundary.  The current
+     * subject is carried as a {@link ScopedValue} for the duration of the call,
+     * remaining available across any {@code doPrivileged} calls made within {@code action}.
+
      * <p> Behaviour has changed since version 27:  SubjectDomainCombiner is
      * no longer stored in AccessControlContext, instead the current Thread's
      * Subject's Principal's are now injected using SubjectDomainCombiner when
@@ -733,13 +707,22 @@ public sealed class Subject permits WorkerSubject, UserSubject {
         java.lang.SecurityManager sm = System.getSecurityManager();
         if (sm != null) sm.checkPermission(AuthPermissionHolder.DO_AS_PERMISSION);
         Objects.requireNonNull(action, ResourcesMgr.getString("invalid.null.action.provided"));
-        AccessControlContext context =
-            ScopedValue.where(STACK_CONTEXT, true).call(AccessController::getContext);
+        AccessControlContext context = AccessController.getStackContext();
         return doNoCheck(action, context, subject != null ? new Subject[]{subject} : NO_SUBJECTS);
     }
 
     /**
-     * Performs work as a particular {@code Subject}.
+     * Legacy compatibility method to execute a {@code PrivilegedAction} with
+     * a given {@code Subject}.
+     *
+     * <p> This method is retained for backward compatibility with legacy code
+     * but should not be used in new code.  Use {@link #callAs(Subject, Callable)} instead.
+
+     * <p> Essentially the same as {@link #callAs(Subject, Callable)} except
+     * that the action is expressed as a {@link PrivilegedExceptionAction}, permitting
+     * the action to be run with a privileged execution boundary.  The current
+     * subject is carried as a {@link ScopedValue} for the duration of the call,
+     * remaining available across any {@code doPrivileged} calls made within {@code action}.
      *
      * <p> This method is identical to
      * {@link #doAs(Subject, PrivilegedAction)} except that the action
@@ -782,8 +765,7 @@ public sealed class Subject permits WorkerSubject, UserSubject {
         java.lang.SecurityManager sm = System.getSecurityManager();
         if (sm != null) sm.checkPermission(AuthPermissionHolder.DO_AS_PERMISSION);
         Objects.requireNonNull(action, ResourcesMgr.getString("invalid.null.action.provided"));
-        AccessControlContext context =
-            ScopedValue.where(STACK_CONTEXT, true).call(AccessController::getContext);
+        AccessControlContext context = AccessController.getStackContext();
         return doNoCheck(action, context, subject != null ? new Subject[]{subject} : NO_SUBJECTS);
     }
 
