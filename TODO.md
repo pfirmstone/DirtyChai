@@ -7,8 +7,16 @@ JavaDoc prose**, only a specification of what the documentation must state. Huma
 wording required; no AI trailer on any commit that acts on this list.
 
 **Target file.** `src/java.base/share/classes/javax/security/auth/Subject.java`
-(line references below are against the working tree as of 2026-07-26; the file has
-uncommitted modifications, so re-check offsets before editing).
+(line references below are against the working tree as of 2026-11-29, after the code
+fixes in section 6; re-check offsets before editing).
+
+**Reference for the wording.** `SECURITY_MODEL.md` section 10.3, "Thread creation inside
+`callAs(...)`", now states the propagation rules and the capture table. The javadoc should
+agree with it and can point to it.
+
+**Dates.** Entries labelled 2026-07-26 were written in the same session as those labelled
+2026-11-29; the earlier label came from a wrong date in that session and should not be read as
+when anything happened.
 
 ---
 
@@ -20,6 +28,15 @@ uncommitted modifications, so re-check offsets before editing).
 This is the reference point for the whole list: **the implementation is correct; the
 documentation is wrong.** The doc describes propagation to all spawned threads, which does
 not happen. Every defect below is a documentation defect, not a code defect.
+
+Refined 2026-11-29, after tracing and tests (all intended, per the project lead):
+
+- A platform thread forked in a `StructuredTaskScope` does see the Subject, through standard
+  `ScopedValue` inheritance, bounded by the scope (RL-DIRTYCHAI-0023). So the rule is "a
+  binding never outlives the extent on a platform thread", not "platform threads never see it".
+- Workers of a platform `ThreadFactory` created inside `callAs` carry the creator's principals
+  in their inherited `AccessControlContext`, but have no current Subject. That is the
+  supported route to principal-aware pooled platform work (`SECURITY_MODEL.md` 11.6.1).
 
 Two consequences follow, and they pull in opposite directions:
 
@@ -34,8 +51,8 @@ Two consequences follow, and they pull in opposite directions:
 
 The **"Thread propagation" block is duplicated verbatim** in two places:
 
-- `callAs(...)` — approx. lines 505-524
-- the `doAs` variant documented as "intended for user identity" — approx. lines 672-690
+- `callAs(...)` — approx. lines 500-521
+- the `doAs` variant documented as "intended for user identity" — approx. lines 671-692
 
 Both copies carry every defect listed in §2. Any correction must be applied to both, or
 the text extracted to one canonical location and cross-referenced. Leaving two copies is
@@ -72,7 +89,9 @@ itself a defect: they will drift.
   `CompletableFuture` continuation.
 
 - **The Executor carve-out is given without rationale**, so it reads as arbitrary and
-  inconsistent with the claim immediately above it.
+  inconsistent with the claim immediately above it. **It is also false as written** (~518,
+  dup ~689): tasks submitted to `Executors.newVirtualThreadPerTaskExecutor()` do inherit, as
+  the submitter's Subject. See section 4, "New facts".
 
 - **Implicit propagation is presented purely as convenience** ("without requiring explicit
   propagation by the caller", ~508-509) with no counterweight. That is the
@@ -120,9 +139,12 @@ itself a defect: they will drift.
 - **Why Executor-submitted tasks are excluded**, tied to the same principle: pooling and
   reuse mean identity must attach to the submission, not the thread.
 
-- **A cross-reference to the supported crossing mechanism** for pooled threads: capture at
+- **A cross-reference to the supported crossing mechanisms** for pooled threads: capture at
   submit, re-establish around the task on the worker, unbind at completion
-  (`SubjectAwareExecutor`).
+  (`SubjectAwareExecutor`); or create the platform `ThreadFactory` / executor inside the
+  intended scope, so its workers carry that scope's principals (`SECURITY_MODEL.md` 10.3,
+  11.6.1), with the caution that a factory created lazily inside one user's request stamps
+  that user into all its workers.
 
 - **Multi-Subject semantics:** whether all elements propagate, and whether a child sees the
   full set or only the first.
@@ -135,14 +157,19 @@ itself a defect: they will drift.
   `AuthPermission("callAs")` is required where; and the fact that an inherited identity
   confers authority without a check at the inheritance point.
 
-- **Interaction with the `STACK_CONTEXT` guard** (the principal-injection prevention around
-  `AccessController.getContext()`) — whether that binding propagates as well.
+- ~~**Interaction with the `STACK_CONTEXT` guard**~~ — **obsolete.** `STACK_CONTEXT` was
+  removed 2026-11-29; `doAs` now captures its code-only context with
+  `AccessController.getStackContext()`. Nothing to document beyond `doAs`'s boundary.
 
 - **Interaction with `doAs`'s ACC snapshot** — what a child sees when both a `ScopedValue`
   subject and an ACC snapshot are live, since the duplicated block appears on that method.
 
-- **The read-only requirement** — `callAs` rejects a non-read-only subject; state whether an
-  inherited subject is subject to the same constraint.
+- **The read-only requirement** — `callAs` rejects a non-read-only subject. An inherited
+  subject is the same object `callAs` checked: `callAs` binds a private copy of the array and
+  checks the copy, so nothing unchecked can reach a child. State that the binding is a copy.
+
+- **Exceptions:** re-binding does not change a task's behaviour; an unchecked exception from a
+  virtual-thread task reaches its `UncaughtExceptionHandler` unwrapped (fixed 2026-11-29).
 
 - **Detection guidance:** a platform thread started inside a bound extent silently has no
   user identity. Say how that is detected, since it fails closed and therefore quietly.
@@ -151,14 +178,67 @@ itself a defect: they will drift.
 
 ## 4. Open questions — trace before documenting
 
-Questions about what the implementation **does today**, not about intent. §0 settled the
-platform-thread question; these remain:
+**All three are answered** (below), and the answers are now covered by Zone T tests (section
+6). Q2 is obsolete: `STACK_CONTEXT` no longer exists.
 
 1. Do **all** virtual threads propagate, or only those forked within a
    `StructuredTaskScope`? This determines what the OpenJDK-divergence paragraph should say.
 2. Does the `STACK_CONTEXT` binding propagate to spawned threads?
 3. For `callAs(Callable, UserSubject...)`, does a child see the full set via `currentAll()`
    or only the outermost element?
+
+### Answers from a source trace (2026-11-29, trunk `a10e9857329`; read, not executed)
+
+Mechanism: DirtyChai does **not** propagate the Subject through `ScopedValue` inheritance. The
+virtual-thread `Thread` constructor copies `SubjectAccess.scoped()` into the private field
+`Thread.scopedSubject` (`Thread.java` ~895); the platform constructor sets it empty (~847).
+`Thread.runWith` (~1796) re-binds a non-empty snapshot with `callAs` around the whole task.
+Both virtual-thread run paths go through `runWith` (`VirtualThread.java` ~481,
+`ThreadBuilders.java` ~447).
+
+- **Q1: all virtual threads, not only `StructuredTaskScope` forks.** No scope is involved.
+  Write the divergence paragraph from these facts:
+  - The snapshot is taken when the thread is **constructed**, not when it is started. A
+    virtual thread constructed inside the extent and started after `callAs` returns still
+    runs as the Subject. One constructed outside and started inside does not.
+- **Q2: `STACK_CONTEXT` does not propagate.** Only the `Subject[]` is copied. Stock
+  inheritance could carry it only to a fork started inside `AccessController.getContext`,
+  and no code does that.
+- **Q3: the full set.** The child is re-bound with the whole array, so `currentAll()` in the
+  child returns every element.
+
+### New facts the trace turned up, which the javadoc must reflect
+
+- **[BLOCKER, doc] The Executor sentence (~521) is false for
+  `Executors.newVirtualThreadPerTaskExecutor()`.** That executor constructs each virtual
+  thread on the submitting thread (`ThreadPerTaskExecutor.java` ~212, ~262), so a task
+  submitted inside the extent inherits the Subject. The rule that does hold is about the
+  thread's kind and where it is constructed, not about whether an Executor is used. A pooled
+  platform executor does not inherit. **The behaviour is intended** (operator 2026-11-29:
+  "A server can use an Executor with virtual threads to respond to listeners using it's
+  Subject."). The javadoc is what's wrong, so document this as the supported pattern. Say
+  which Subject the task gets: the one bound on the thread that **submits** it, at the time
+  it submits. A notification submitted while handling a client's call therefore runs as
+  that client, not as the server.
+- **Platform threads are not completely excluded.** Stock `ScopedValue` inheritance
+  (`Thread.java` ~408-421, called at start ~1752) still gives a platform thread forked in a
+  `StructuredTaskScope` the parent's Subject, bounded by the scope. That is OpenJDK
+  behaviour. The text should say "a platform thread never carries the Subject beyond the
+  extent", not "platform threads never see it". **Intended** (operator 2026-11-29,
+  RL-DIRTYCHAI-0023): document it as intended behaviour.
+- **[FIXED 2026-11-29, tested by `CallAsDefensiveCopyTest`] The bound array was the caller's
+  own array.** `callAs(Callable,
+  UserSubject...)` checks that each element is read-only, then binds the varargs array by
+  reference (`rNull` returns it, `callNoCheck` binds it). `NoCheck.current()` and the
+  virtual-thread snapshot also hand it out uncloned. A caller that passes an explicit array
+  and writes into it later changes the bound identity after the read-only check, and that
+  includes virtual threads that captured it. The fix candidate is a defensive clone at the
+  public entry points. This is a code change, so a human writes it. **Accepted** (operator
+  2026-11-29: defensive copy). Clone it before the read-only check, not after, so the
+  check and the binding see the same elements. Only one public method takes a varargs
+  array (`callAs(Callable, UserSubject...)`, ~592). After the copy, the array bound
+  internally is private, so the uncloned internal hand-offs (`NoCheck.current()`, the
+  virtual-thread snapshot) stay safe as long as nothing inside the JDK writes to it.
 
 ---
 
@@ -200,3 +280,42 @@ Outstanding, in priority order:
 5. **Markup:** the sentence at ~511 lost its `<p>` and now renders joined to the preceding
    paragraph.
 6. §3 additions all still outstanding.
+
+**2026-11-29 — code fixes by the project lead (uncommitted at the time of writing).** These
+change what the javadoc must describe:
+
+- `callAs(Callable, UserSubject...)` clones the caller's array first, then checks and binds
+  the copy (closes aliasing and the check-then-copy race).
+- `AccessController.getStackContext()` added: the `getContext()` snapshot without folding in
+  the scoped subjects. Every thread-creation site uses it except `Thread.ofPlatform().factory()`,
+  which keeps `getContext()` (table in `SECURITY_MODEL.md` 10.3).
+- `Subject.doAs` uses `getStackContext()`; `STACK_CONTEXT` and its two guards are removed.
+- `callNoCheck` rethrows `RuntimeException` unwrapped.
+- `Thread`'s constructor taking `canCreatePlatformThread` now passes `characteristics`
+  instead of `0`, so `new Thread(..., false)` no longer inherits thread-locals and the context
+  class loader.
+- Shipped `java.security`: `policy.provider` now names `ConcurrentPolicyFile`.
+
+Zone T tests covering these (each with recorded negative controls):
+`test/jdk/ai/javax/security/auth/Subject/` `CallAsDefensiveCopyTest`,
+`SubjectThreadPropagationTest`, `VirtualThreadUncaughtExceptionTest`;
+`test/jdk/ai/java/lang/Thread/ThreadCtorInheritThreadLocalsTest`;
+`test/jdk/ai/java/security/Policy/DefaultPolicyProviderTest`. Run so far against the existing
+image with the changed classes patched in, not yet on a full rebuild.
+
+`SECURITY_MODEL.md` sections 10.2, 10.3, 11.2-11.6 updated to match (2026-11-29).
+
+Javadoc items still outstanding, in priority order (offsets as of 2026-11-29):
+1. **Both "Thread propagation" blocks** (~500-521 `callAs`, ~671-692 `doAs` variant): the
+   `doAs` copy still says "Any threads spawned" (~673) and "cannot leak beyond it" (~679);
+   both divergence paragraphs still say "all spawned threads" (~515, ~686); both Executor
+   sentences are false for virtual per-task executors (~518, ~689). Fix both or extract to
+   one, and align with `SECURITY_MODEL.md` 10.3.
+2. **State that a virtual thread's binding can outlive the `callAs` call**, and that the
+   snapshot is taken at construction, on the constructing thread.
+3. **Platform threads:** no current Subject, stated positively; the `StructuredTaskScope`
+   fork exception; the platform-factory route for principal-aware pooled work.
+4. **"compatible with virtual threads"** (~70) still asserts nothing checkable.
+5. Remaining §2 and §3 items.
+6. `AccessController.getStackContext()`'s own javadoc and the comment in its body: the
+   comment refers to a StackWalker implementation, but the stack walk is native.

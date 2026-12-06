@@ -166,9 +166,13 @@ change in the commit message.
 #### 4.2.10 Pilot cap
 
 Until the Project Lead extends it in writing, Zone T-U is limited to **at most five tests**, chosen
-from one failure class in which the gap is in the test's **own** policy fixture. Do not pilot on a
-failure whose fix lies in a production or shared policy (for example the default java.base policy or
-the jtreg harness policy): those stay human-authored, so moving the test would not fix it. After the pilot,
+from failures in which the defect is in the test's **own** code or its single-test policy fixture (for
+example a missing grant in the test's own `.policy` file, or a test that lazily loads a class from inside
+its own `Policy` after the SecurityManager is installed). Do not pilot on a failure whose fix lies in
+production source or in a production or shared policy (for example the default java.base policy or the
+jtreg harness policy): those stay human-authored, so moving the test would not fix it. Where the cause is
+not yet established, for example whether production behaviour differs from stock OpenJDK, establish it
+before the move, so the pilot does not hide a production defect. After the pilot,
 review: were assertion maps and mutations recorded, did the manifest catch anything at a merge, and
 did the failure rate in `tierAI_migrating` fall.
 
@@ -209,6 +213,6 @@ did the failure rate in `tierAI_migrating` fall.
 | b | Group for tests that do not yet pass | `tierAI_migrating`, non-gating (§4.2.9) |
 | c | Provenance in a file tag versus the manifest | Manifest (§4.2.5) |
 | d | Acceptance of residual IP risk for AI-modified files | Not yet accepted (§4.2.6) |
-| e | Pilot size | Five tests, one failure class (§4.2.10) |
+| e | Pilot size | Five tests, defect in the test's own code or policy fixture (§4.2.10) |
 | f | Where the deny list lives | Committed beside each test, with a check that the final policy implies no entry (§4.2.7) |
 | g | Multi-policy support in `SecurityPolicyWriter` | Not required; deny list is the file prefix (§4.2.7). A human may add it later |

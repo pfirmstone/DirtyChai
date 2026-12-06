@@ -556,15 +556,37 @@ Dirty Chai preserves authorization behavior with virtual threads by carrying eff
 ### 10.2) `callAs()` vs `doAs()` propagation model
 
 - `Subject.callAs(...)` binds subjects in the `SCOPED_SUBJECT` `ScopedValue`. Any code path that later calls `AccessController.getContext()` inside that scope receives an `AccessControlContext` with those scoped user subjects folded in automatically (via `SubjectDomainCombiner.currentAll()`), and the binding survives an intervening `doPrivileged`.
-- `Subject.doAs(...)` also binds its subject in the **same** `SCOPED_SUBJECT` `ScopedValue` — **replacing** (not accumulating with) any enclosing user subject — and it does **not** attach a `SubjectDomainCombiner` to the `AccessControlContext`. The one difference from `callAs` is the boundary it establishes: `doAs` first captures a **code-only** context by calling `AccessController.getContext()` inside a `STACK_CONTEXT` scope, which makes `currentAllNoCheck()` return no subjects so the *enclosing* user's principals are suppressed from that captured context; it then runs the action under `doPrivileged` with that code-only context, with the new subject bound on the scoped value. The new subject is folded — exactly like `callAs` — at each `getContext()` inside the action.
+- `Subject.doAs(...)` also binds its subject in the **same** `SCOPED_SUBJECT` `ScopedValue` — **replacing** (not accumulating with) any enclosing user subject — and it does **not** attach a `SubjectDomainCombiner` to the `AccessControlContext`. The one difference from `callAs` is the boundary it establishes: `doAs` first captures a **code-only** context with `AccessController.getStackContext()`, which takes the same snapshot as `getContext()` but does not fold in the scoped subjects, so the *enclosing* user's principals are kept out of that captured context; it then runs the action under `doPrivileged` with that code-only context, with the new subject bound on the scoped value. The new subject is folded — exactly like `callAs` — at each `getContext()` inside the action.
 - The two APIs therefore differ only in the boundary, not in how the subject propagates: `callAs()` rebinds the user within the lexical scope with no `doPrivileged`; `doAs()` additionally installs a `doPrivileged` boundary over a code-only context (dropping the *enclosing* user and the caller's permissions beyond that point). In both cases the bound user rides the `ScopedValue` and is folded transiently by `currentAll()` during `getContext()` — **no `SubjectDomainCombiner` is retained on the returned ACC** (`acc.getDomainCombiner()` is `null` by design). This is a deliberate divergence from upstream OpenJDK; see §10.4.
 - Both `callAs(...)` and `doAs(...)` reject a `WorkerSubject` argument with `IllegalArgumentException`. Process/workload identity (`WorkerSubject` / `SpiffeSubject`) is always ambient through `ProtectionDomain` stamping (§8.2) and is never bound via either API.
 
 > **Deprecation note:** `Subject.doAs(...)` is retained for backward compatibility with existing code and JGDMS consumers. It is not recommended for new development. New code should use `Subject.callAs(...)`, which integrates with the `ScopedValue`-backed subject injection described above and produces more predictable propagation semantics. Formal `@Deprecated` annotation is under consideration (see tracked issue); coordination with upstream OpenJDK is required before that annotation is applied.
 
-### 10.3) Thread builders inside `callAs(...)`
+### 10.3) Thread creation inside `callAs(...)`
 
-`Thread.Builder` and builder-produced `ThreadFactory` instances created inside `Subject.callAs(...)` automatically capture the active scoped user subject because the builder `unstarted()` and `factory()` paths call `AccessController.getContext()` at creation time. A separate `doAs()` wrapper is not required to carry the `callAs()` subject into the inherited `AccessControlContext` captured by those thread-building APIs.
+A thread created inside `Subject.callAs(...)` can receive the user identity in two ways: as its **current Subject** (`Subject.current()`, the `SCOPED_SUBJECT` binding), and as **principals on the domains of its inherited `AccessControlContext`**. The rules differ by thread kind.
+
+**Current Subject.**
+
+- **Virtual threads inherit it.** The virtual-thread constructor takes a snapshot of the bound subjects (`Thread.scopedSubject`), and `Thread.runWith` binds them again with `callAs` around the whole task. This applies to every virtual thread, not only `StructuredTaskScope` forks, and the snapshot is taken when the thread is **constructed**, on the constructing thread. So a task submitted to `Executors.newVirtualThreadPerTaskExecutor()` gets the **submitter's** Subject, because that executor constructs each thread on the submitting thread. A virtual thread runs one task, so the binding lasts for that task, and **it can outlive the `callAs` call that granted it**.
+- **Platform threads do not.** Their snapshot is empty, so a platform thread started inside `callAs` has no current Subject. This is deliberate: a platform thread is typically long-lived or pooled, and a binding must not survive the extent on one.
+- **Exception: a platform thread forked in a `StructuredTaskScope`** sees the Subject through the standard `ScopedValue` inheritance, bounded by the scope. This is intended (ruling RL-DIRTYCHAI-0023).
+- `callAs(Callable, UserSubject...)` binds a **private copy** of the caller's array and checks the copy, so later writes to the caller's array change nothing. A child sees the full set through `currentAll()`.
+- Re-binding the Subject does not change a task's behaviour: an unchecked exception thrown by a virtual-thread task reaches its `UncaughtExceptionHandler` unwrapped, as it would with no Subject.
+
+**Inherited `AccessControlContext`.** The live Subject is folded into every domain, inherited ones included, at each `getContext()` (section 10.2), so a thread's inherited context does not need the user's principals in order to apply the *current* user. Principals stored there matter only where no Subject is live at check time, which is the pooled platform worker. So:
+
+| Created by | Inherited context captured with | User principals stored? |
+|---|---|---|
+| Public platform constructors (`new Thread(...)`) | `getStackContext()` | No |
+| `Thread.ofPlatform().unstarted()` / `start()` | `getStackContext()` | No |
+| **`Thread.ofPlatform().factory()`** | **`getContext()`** | **Yes: the creator's, for every thread the factory makes** |
+| `Thread.ofVirtual().unstarted()` / `start()`, `Thread.startVirtualThread` | `getStackContext()` | No (the thread carries the Subject itself) |
+| `Thread.ofVirtual().factory()` | `getStackContext()` | No (each thread takes the submitter's Subject) |
+
+A platform `ThreadFactory` created inside `callAs` is the supported way to get principal-aware pooled platform work (section 11.6.1). Its cost: the factory stamps its *creator's* principals into all its workers, so a factory created lazily during one user's request gives that user's principals to every later worker. Such grants fail closed for other users, but a `polpAudit` run records them against whichever user triggered the factory. Create principal-aware factories deliberately, in the scope you intend.
+
+Evidence: `test/jdk/ai/javax/security/auth/Subject/SubjectThreadPropagationTest.java`, `CallAsDefensiveCopyTest.java` and `VirtualThreadUncaughtExceptionTest.java` (Zone T), each with recorded negative controls.
 
 ### 10.4) Divergence from upstream: ScopedValue fold vs. `SubjectDomainCombiner` on the ACC
 
@@ -627,35 +649,32 @@ The audit of other `java.base` sites that pair `doPrivileged` with thread creati
 The implementation distinguishes context capture behavior:
 
 - **`Thread.ofPlatform()` / `Thread.ofVirtual()` builders** capture an `AccessControlContext` at builder `unstarted()` / `factory()` creation points and propagate that captured context to created threads/factories.
-- **Inside `Subject.callAs(...)`**, that captured context includes the active scoped `UserSubject` values because the builders call `AccessController.getContext()`.
-- **Public platform-thread constructors** also default to `AccessController.getContext()` when no explicit inherited `AccessControlContext` is supplied, so constructor-created platform threads capture the active scoped subject at creation time too.
-- **Inside `Subject.doAs(...)`**, propagation still depends on the older subject-bearing ACC snapshot established at the `doPrivileged` boundary.
+- **Only the platform `factory()` captures with `AccessController.getContext()`**, so only it stores the active scoped `UserSubject` principals. Every other creation path, including the public platform-thread constructors when no explicit inherited `AccessControlContext` is supplied, captures with `AccessController.getStackContext()`, which stores no user principals. See the table in section 10.3.
+- **Inside `Subject.doAs(...)`** the same rules apply: `doAs` binds its subject in `SCOPED_SUBJECT` exactly as `callAs` does (section 10.2).
 
-In this codebase, the builder path remains the explicit mechanism for thread-factory workflows, but both builders and public platform-thread constructors rely on `AccessController.getContext()` capture for `callAs()`-scoped user subjects.
+The platform `factory()` is therefore the explicit mechanism for principal-aware pooled platform work; a one-off platform thread never keeps the user's principals.
 
 ### 11.3 Platform thread builder behavior
 
 For platform builders:
 
 1. Permission check for `createPlatformThread`
-2. Capture caller context with `AccessController.getContext()`
-3. If inside `Subject.callAs(...)`, inject active scoped non-`WorkerSubject` identities into the captured ACC
-4. Create thread/factory with captured inherited security context
-5. Apply group/priority/daemon/UEH builder options
+2. Capture caller context: `factory()` uses `AccessController.getContext()`, which injects the active scoped non-`WorkerSubject` identities when inside `Subject.callAs(...)`; `unstarted()` / `start()` use `AccessController.getStackContext()`, which does not
+3. Create thread/factory with captured inherited security context
+4. Apply group/priority/daemon/UEH builder options
 
 ### 11.4 Virtual thread builder behavior
 
 For virtual builders:
 
 1. Permission check for `createVirtualThread`
-2. Capture caller context with `AccessController.getContext()`
-3. If inside `Subject.callAs(...)`, inject active scoped non-`WorkerSubject` identities into the captured ACC
-4. Create virtual thread/factory with captured inherited security context
-5. Preserve configured characteristics and exception handler
+2. Capture caller context with `AccessController.getStackContext()` (no user principals; the thread carries the Subject itself, section 10.3)
+3. Create virtual thread/factory with captured inherited security context
+4. Preserve configured characteristics and exception handler
 
 ### 11.5 Security implication
 
-For Subject-aware authorization, prefer `Thread.Builder` / builder-produced `ThreadFactory` created inside the intended Subject scope. Inside `Subject.callAs(...)`, builder capture automatically includes the active scoped user subject through `AccessController.getContext()`. `Subject.doAs(...)` remains available, but it follows the older ACC-snapshot path rather than the newer scoped-subject injection path.
+For Subject-aware authorization: on virtual threads, run the work inside the intended `Subject.callAs(...)` scope, or submit it from there; the thread carries the Subject for its task. For pooled platform work, create the platform `ThreadFactory` (or the executor built on it) inside the intended scope; its workers then carry that scope's principals. A one-off platform thread carries no user identity. `Subject.doAs(...)` remains available and follows the same scoped-subject rules (section 10.2).
 
 ### 11.6 Executors, ThreadFactory, Thread, and AccessControlContext
 
@@ -663,27 +682,28 @@ This section mirrors the thread-creation analysis for adjacent APIs that define 
 
 #### 11.6.1 `Executors`
 
-- `Executors.newVirtualThreadPerTaskExecutor()` delegates to `Thread.ofVirtual().factory()`, so security context behavior follows the capture semantics of a virtual-thread builder-produced factory.
-- `Executors.defaultThreadFactory()` returns a platform builder-based factory (`Thread.ofPlatform()...factory()`), so creation-time context capture is aligned with builder flows.
+- `Executors.newVirtualThreadPerTaskExecutor()` delegates to `Thread.ofVirtual().factory()`. Each task's thread is constructed on the submitting thread, so the task runs as the **submitter's** Subject, whatever scope the executor was created in. A server can use one to respond to listeners as itself, provided it submits from its own scope rather than from inside a client's call.
+- `Executors.defaultThreadFactory()` returns a platform builder-based factory (`Thread.ofPlatform()...factory()`), so its workers inherit the principals of the scope the factory was created in (section 10.3).
 - `Executors.privilegedThreadFactory()` explicitly captures `AccessControlContext` and context class loader at factory creation, then runs work under `AccessController.doPrivileged(..., capturedContext)`.
 
-**Operational guidance:** construct executor services in the intended Subject scope (`Subject.callAs(...)` / `Subject.doAs(...)`) when policy grants require principal-aware execution.
+**Operational guidance:** construct platform-thread executor services in the intended Subject scope (`Subject.callAs(...)` / `Subject.doAs(...)`) when policy grants require principal-aware execution, and do not create them lazily inside an arbitrary user's request. For virtual-thread executors, the scope that matters is the submitter's.
 
 #### 11.6.2 `ThreadFactory`
 
 - `Thread.Builder.factory()` checks `RuntimePermission("createPlatformThread")` or `RuntimePermission("createVirtualThread")` at factory creation.
-- Builder factories store captured `AccessControlContext` and apply it to each `newThread(...)` call, yielding consistent inherited security context across produced threads.
+- Builder factories store captured `AccessControlContext` and apply it to each `newThread(...)` call, yielding consistent inherited security context across produced threads. Only the platform factory's captured context includes user principals (section 10.3).
 - This is stronger and more predictable for Subject propagation than ad-hoc thread construction in mixed caller contexts.
 
 #### 11.6.3 `Thread` (constructors and builders)
 
-- Public platform-thread constructors perform platform-thread permission/checkAccess flow and set inherited context from either an explicit `AccessControlContext` parameter or `AccessController.getContext()`, so `Subject.callAs(...)`-scoped user subjects are captured there as well.
-- `Thread.ofPlatform()` / `Thread.ofVirtual()` builder paths document and implement explicit inherited-context capture behavior used by both `unstarted/start` and `factory`.
-- In this codebase, builder flows are the recommended mechanism when consistent Subject-bearing context inheritance is required.
+- Public platform-thread constructors perform platform-thread permission/checkAccess flow and set inherited context from either an explicit `AccessControlContext` parameter or `AccessController.getStackContext()`, so they do not capture `Subject.callAs(...)`-scoped user subjects.
+- `Thread.ofPlatform()` / `Thread.ofVirtual()` builder paths implement the capture rules in the section 10.3 table for both `unstarted/start` and `factory`.
+- The platform `factory()` is the mechanism to use when pooled platform work must carry a user's principals.
 
 #### 11.6.4 `AccessControlContext` and `AccessController.getContext()`
 
 - `AccessController.getContext()` snapshots current effective context (including inherited context and limited-privilege scope), then injects any active scoped non-`WorkerSubject` identities from `Subject.callAs(...)` before returning the optimized `AccessControlContext`.
+- `AccessController.getStackContext()` takes the same snapshot without injecting the scoped subjects. Thread creation (except the platform `factory()`) and `Subject.doAs(...)` use it to capture a context that holds no user principals. It replaced the earlier `STACK_CONTEXT` scoped flag, which made `getContext()` skip the injection while it was bound.
 - `AccessControlContext.checkPermission(...)` evaluates against the encapsulated context (not merely the current thread at check site), enabling safe handoff to worker execution paths.
 - Dirty Chai retains authorization-focused ACC behavior and hardens context construction so unauthorized context creation does not result in privilege escalation.
 
@@ -785,7 +805,7 @@ Timing side channels (cache timing, and covert channels between code that shares
   - an idle `ForkJoinPool` worker used as the second thread: closed only when clock coarsening is on (section 11.1). The checks added for it are limited to the common pool, so by reading they are not on the path that schedules virtual threads, but virtual threads with coarsening on have not been run under a test;
   - the finalizer thread, which is removed only by the launcher flag `--finalization=disabled` (section 11.7) and not by the VM;
   - `OperatingSystemMXBean.getProcessCpuTime()` has no permission check (section 11.7).
-- **`au.zeus.jdk.nanoTime.granularity` is per JVM and is only a mitigation when downloaded code runs in its own JVM.** Set in a JVM that also hosts trusted code, it degrades that code's timing for no benefit. It also relies on a `SecurityManager` with a restrictive policy: the thread and `ManagementPermission` checks do nothing in a JVM that has no `SecurityManager`. Once a `SecurityManager` is installed it cannot be removed (`System.setSecurityManager(null)` throws `IllegalArgumentException`). Replacing it needs `RuntimePermission("setSecurityManager")`; because privileged blocks are limited to the calling class's own grants, even `java.base` has no authority to fall back on, so a deployment policy that grants the permission to no code at all makes replacement impossible. The remaining exposure is therefore a JVM started without a `SecurityManager`: the launcher must install one at start-up, before any downloaded code is loaded, and no deployment policy may grant `setSecurityManager` to anything. The VM does not enforce this: with `java.security.manager` unset or set to `allow` the JVM starts with no manager, and code that runs before one is installed can install a trusted `SecurityManager` or `CombinerSecurityManager` with only a non-null check. The launcher for a JVM that hosts downloaded code must therefore pass `-Djava.security.manager=default` (or another explicit installing value, never `allow` or nothing) on the command line, so that `System.initPhase3` installs the manager before any application code runs.
+- **`au.zeus.jdk.nanoTime.granularity` is per JVM and is only a mitigation when downloaded code runs in its own JVM.** Set in a JVM that also hosts trusted code, it degrades that code's timing for no benefit. It also relies on a `SecurityManager` with a restrictive policy: the thread and `ManagementPermission` checks do nothing in a JVM that has no `SecurityManager`. Once a `SecurityManager` is installed it cannot be removed (`System.setSecurityManager(null)` throws `IllegalArgumentException`). Replacing it needs `RuntimePermission("setSecurityManager")`; because privileged blocks are limited to the calling class's own grants, even `java.base` has no authority to fall back on, so a deployment policy that grants the permission to no code at all makes replacement impossible. The same holds one level down for the policy: `Policy.setPolicy` checks `SecurityPermission("setPolicy")`, so a deployment policy that grants it to no code makes the installed policy irreplaceable too. The remaining exposure is therefore a JVM started without a `SecurityManager`: the launcher must install one at start-up, before any downloaded code is loaded, and no deployment policy may grant `setSecurityManager` or `setPolicy` to anything. The VM does not enforce this: with `java.security.manager` unset or set to `allow` the JVM starts with no manager, and code that runs before one is installed can install a trusted `SecurityManager` or `CombinerSecurityManager` with only a non-null check. The launcher for a JVM that hosts downloaded code must therefore pass `-Djava.security.manager=default` (or another explicit installing value, never `allow` or nothing) on the command line, so that `System.initPhase3` installs the manager before any application code runs.
 
 ---
 
@@ -822,7 +842,7 @@ Timing side channels (cache timing, and covert channels between code that shares
 
 This is the deployment intent. The launcher that applies the process-level items is not yet wired in production (the `SubProcessLauncher`).
 
-- **Security manager:** installed from the command line (section 13); `setSecurityManager` granted to no code.
+- **Security manager:** installed from the command line (section 13); `setSecurityManager` and `SecurityPermission("setPolicy")` granted to no code.
 - **Permissions:** the proxy declares the permissions it needs and the client grants from a pre-authorized list. For an untrusted proxy that is `SocketPermission` `connect,resolve` to its own server only, with `SocketPermission` also granted to the system classes that perform the connection, for that server only, which is safe because each proxy JVM serves one remote principal. It receives no `createPlatformThread`, `createVirtualThread`, `createInnocuousThread`, `getAsynchronousChannelProvider` or `ManagementPermission`. It runs on the thread JERI supplies for the call and creates none (section 11).
 - **CPU:** pinned to whole physical cores, with the sibling hyperthread of each core idle or assigned to the same proxy group (section 14.3), and with a cgroup CPU quota and memory and process-count limits. Pinning to a single logical CPU is not enough, because its SMT sibling would still share the core's L1 and L2 caches with another group. A runaway loop then costs at most the cores assigned to that group and cannot starve the client or other proxies.
 - **Stall handling:** the client's stub sets a deadline on each call. When it expires the launcher kills the process with `SIGKILL`. The kill must come from outside the proxy JVM: a stalled JVM can be frozen at a safepoint, and with only the cores assigned to the group the proxy competes with the JVM's own threads. Killing one process ends all in-flight calls to that one server's proxies; this is the accepted cost.
