@@ -287,7 +287,7 @@ login.configuration.provider=sun.security.provider.ConfigFile
 # that will be used as the Policy object. The system class loader is used to
 # locate this class.
 #
-policy.provider=sun.security.provider.PolicyFile
+policy.provider=au.zeus.jdk.authorization.policy.ConcurrentPolicyFile
 
 # The default is to have a single system-wide policy file,
 # and a policy file in the user's home directory.
