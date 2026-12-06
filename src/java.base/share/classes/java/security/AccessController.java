@@ -1038,9 +1038,9 @@ public final class AccessController {
         if (perm == null) {
             throw new NullPointerException("permission can't be null");
         }
-
-        AccessControlContext acc = getContext();
-        acc.checkPermission(perm);
+        SecurityManager sm = System.getSecurityManager();
+        if (sm != null) sm.checkPermission(perm);
+        else getContext().checkPermission(perm);
     }
     
     private static PermissionCollection<Permission> toPermissions(Permission [] perms){

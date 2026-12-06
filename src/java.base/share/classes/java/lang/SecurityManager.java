@@ -429,7 +429,8 @@ public class SecurityManager {
      */
     @SuppressWarnings("removal")
     public void checkPermission(Permission perm) {
-        java.security.AccessController.checkPermission(perm);
+        if (perm == null) throw new NullPointerException("permission can't be null");
+        java.security.AccessController.getContext().checkPermission(perm);
     }
 
     /**
