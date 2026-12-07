@@ -18,6 +18,11 @@ agree with it and can point to it.
 2026-11-29; the earlier label came from a wrong date in that session and should not be read as
 when anything happened.
 
+**Second punch-list.** Section 7 holds the Phase 2 merge security-impact assessment for the
+upstream tag merge `jdk-27+7` (assessed 2026-12-06). It is a separate subject from the `Subject`
+javadoc list in sections 0-6 and uses the finding schema of `MERGE_SECURITY_ASSESSMENT_RUBRIC.md`
+section 8. Same rules: analysis only, no drafted code; a human authors every remediation.
+
 ---
 
 ## 0. Authoritative statement of actual behaviour (project lead, 2026-07-26)
@@ -322,3 +327,111 @@ Javadoc items still outstanding, in priority order (offsets as of 2026-11-29):
 5. Remaining §2 and §3 items.
 6. `AccessController.getStackContext()`'s own javadoc and the comment in its body: the
    comment refers to a StackWalker implementation, but the stack walk is native.
+
+---
+
+## 7. Merge security-impact punch-list: upstream `jdk-27+7` (assessed 2026-12-06)
+
+Produced under `AI_POLICY.md` section 8 Phase 2 and `MERGE_SECURITY_ASSESSMENT_RUBRIC.md`.
+Analysis only. Escalate every C3 and C2b to the human owner; the remediations are Phase 3,
+human-authored (Zone D not adopted).
+
+### 7.1 Population and method
+
+- **Delta assessed:** `jdk-27+6` (`6165daf03c8`) to `jdk-27+7` (`62c7e9aefd4`): 103 commits,
+  530 files. Merged by `5f1e0c1bd42` (2026-11-25). Source: `git diff` of those two commits.
+- **Scans run:** removed-line tokens (rubric R1-R3) over the `src/` diff; added-line
+  sensitive-operation tokens over non-hotspot `src/`; the R3 infrastructure-file list; a grep for
+  protection-domain and permission tokens over the hotspot diff; the diffs of every java.base,
+  jdk.security.auth, jdk.jartool and jdk.jlink file read in full; mediation-token counts compared
+  between merged and upstream for the `src/` files among the 40 where the merge result differs from both parents.
+- **Not done:** polpAudit was not run; hotspot GC/JIT and java.desktop files were grepped, not
+  read in full; the build was not re-run on a Unix host.
+- **Not caused by this tag, found while testing:** 7-003. Its files are not in the delta.
+
+### 7.2 Findings
+
+| id | loc | op | category | remediation (human-authored) | placement | model_ref | confidence |
+|---|---|---|---|---|---|---|---|
+| M27+7-001 | `src/jdk.security.auth/share/classes/com/sun/security/auth/module/UnixSystem.java` (static initialisers and constructor) | FFM rewrite (upstream `eda15aa19c3`, 8277489) replaces `System.loadLibrary("jaas")`; native linker, confined arena, symbol lookups and `reinterpret`, none privileged | C2 and C3, **S** (file not forked, no conflict) | `doPrivileged` in `UnixSystem` (holder `N`), never in `UnixLoginModule.login()`; see 7.3 | the static setup and the constructor's `try (Arena ...)` block only | section 7, section 12 bootstrap abuse (rubric section 5) | high |
+| M27+7-002 | `src/java.base/unix/classes/sun/nio/fs/UnixSecureDirectoryStream.java:229-233` | upstream 8367284 allows a null target directory (the working directory); the fork's SecurityManager block still calls `that.ds.directory().resolve(to).checkWrite()` | C3, **C** by effect, clean textual merge of a fork-divergent file | with a null target, `checkWrite` on the destination resolved against the working directory; not a `doPrivileged` | the method boundary, `move` | section 4 guarantee 2; section 15 invariant 5 | high |
+| M27+7-003 | `src/java.base/share/classes/java/lang/foreign/SymbolLookup.java:274-277` and `:382-384`; `src/java.base/share/classes/jdk/internal/foreign/SystemLookup.java:139-141` | after the real guard `NativeInvocationPermission(lib).checkGuard(null)`, the lookup calls `MemorySegment.ofAddress` and `.reinterpret`, which check `address-memory-segment` and `reinterpret-memory-segment` on the caller's stack | C2 | `doPrivileged` around only the `ofAddress` and `reinterpret` calls; `checkGuard` stays on the live stack | the three lookup lambdas | rubric section 2 placement rule | high (observed) |
+
+**Effects.**
+- **7-001.** Needs `NativeInvocationPermission("native-linker")`,
+  `NativeMemoryPermission("confined-arena")` and `("reinterpret-memory-segment")`, and a
+  `NativeInvocationPermission(<lib>)` per resolved symbol, from the caller's stack. The old code
+  needed `NativeInvocationPermission("jaas")` only. The setup is in `static final` initialisers, so
+  the first denied caller fails initialisation; every later `new UnixSystem()` gets
+  `NoClassDefFoundError`, which `UnixLoginModule` does not catch. Fails closed (login denied), but
+  ordering-dependent. Impact falls on any application using `UnixLoginModule`; JGDMS has no
+  references to either class.
+- **7-002.** Fails closed: `NullPointerException` after the source `checkWrite`, so the file is not
+  moved and the new feature is unusable under a SecurityManager. A null-guard that skips the
+  destination check would become a hole.
+- **7-003.** Every FFM user that resolves a symbol needs two raw-address permissions for operations
+  it never performs. Observed on the built Windows image through
+  `Linker.nativeLinker().defaultLookup().find("strlen")`.
+
+### 7.3 Decisions already taken (project lead, 2026-12-06)
+
+- `default.policy` is obsolete and a deployed policy carries no `AllPermission`; polpAudit
+  determines policy. A `default.policy` grant is never mitigation. Every permission above must be
+  recorded by polpAudit against the code that needs it.
+- The permission checks stay in java.base as the public authority guards. The code that needs the
+  permissions as plumbing uses `doPrivileged`. Do not add an unguarded internal path around them.
+- Use the plain form `doPrivileged(action)`, not `doPrivileged(action, context, perms)`. Permissions
+  named in code are static and can cause blocking permission checks; polpAudit determines the
+  permissions at deployment. The privileged block is still bounded by the calling class's own code
+  source (`LimitedDoPrivilegedBoundTest`), so grants are listed against java.base for 7-003 and
+  against `jrt:/jdk.security.auth` for 7-001. The rubric's preference for the named-permission form
+  (`MERGE_SECURITY_ASSESSMENT_RUBRIC.md` sections 2, 4 and 6) therefore does not apply here; see 7.7.
+- For 7-001 the holder pattern was chosen: the nested class `N` holds the FFM setup and does the
+  work in its private constructor, and `new N()` runs inside one `doPrivileged` in the `UnixSystem`
+  constructor, so the static setup and the constructor work share one privileged scope.
+
+### 7.4 Open questions
+
+1. `downcallHandle` and `reinterpret` are `@CallerSensitive` and call `Reflection.ensureNativeAccess`.
+   Trace what `getCallerClass()` returns when they run inside the `doPrivileged` lambda.
+2. How does polpAudit attribute permissions requested during class initialisation? Confirm the
+   7-001 grants appear in a generated policy.
+3. Does the polpAudit workload exercise `UnixLoginModule.login()` on Unix? If not, the deployed
+   policy lacks the grants and login is denied.
+
+### 7.5 Zone T tests (AI-authored, `@author` tag naming the model; group `tierAI`)
+
+| test | covers | status |
+|---|---|---|
+| `test/jdk/ai/java/lang/foreign/SymbolLookupPlumbingPermissionTest.java` | 7-003 | run on the Windows image and on Linux x86_64: 5 of 6 pass, the non-viral check FAILS (expected until fixed); policy-side flip passes all granted-phase checks; mutation removing the `ofAddress` guard fails "direct ofAddress denied" (Windows). The `reinterpret` mutation was not run. |
+| `test/jdk/ai/com/sun/security/auth/module/UnixSystemCallerPermissionTest.java` | 7-001 | run on Linux x86_64 (2026-12-07). Upstream FFM `UnixSystem`: 2 of 4 fail (first construction denied with `native-linker`, then `NoClassDefFoundError`). Working-tree holder `N` with `doPrivileged`: 4 of 4 pass. Same class with the `doPrivileged` removed: 2 of 4 fail again. |
+| `test/jdk/ai/java/nio/file/SecureDirectoryStreamMoveCwdTest.java` | 7-002 | run on Linux x86_64 (2026-12-07). Merged file: 2 of 4 fail (`NullPointerException` instead of `SecurityException`, and the granted move fails). Naive null-guard mutation: the file moves without destination write permission, caught by the hole-side checks. |
+
+Linux runs used a built image that predates the jdk-27+7 merge, with the working-tree classes
+(`UnixSystem`, `UnixSecureDirectoryStream`) loaded by `--patch-module`; they were not run on a full
+rebuild or on macOS. The expected-red checks keep `tierAI` red until the fixes land, by design.
+
+### 7.6 Checked, no finding
+
+- Removed-line scan over `src/`: one hit, a CDS `assert` in `hotspot/share/classfile/moduleEntry.cpp`.
+- No change to `java/security/**`, `SecurityManager.java`, `javax/security/auth/**`,
+  `System.java` or `AccessController.java`.
+- Hotspot delta: no `protection_domain` or `JVM_Define*` changes. The `TrustFinalFields` annotation
+  (8372696) is JIT final-field folding for boot and platform loaders, parsed only in privileged code.
+- Six upstream AppContext-removal commits were reverted after the merge. Mediation-token counts in
+  `PrintServiceLookup` (4), `IPPPrintService` (3) and `UIManager` (6) match the pre-merge tree.
+- `module-info.java` gained a qualified export of `jdk.internal.util` to `jdk.security.auth`
+  (supports the 7-001 rewrite); no authorization effect.
+
+### 7.7 Documentation corrections owed
+
+- `MERGE_SECURITY_ASSESSMENT_RUBRIC.md` section 3a lists `NativeMemoryPermission("native-linker")`.
+  The code at `Linker.java:581` checks `NativeInvocationPermission("native-linker")`. The rubric is
+  the bug; correct the table.
+- `MERGE_SECURITY_ASSESSMENT_RUBRIC.md` sections 2, 4 and 6 prefer the limited-privilege
+  `doPrivileged(action, context, perms)` and treat full-privilege `doPrivileged(action)` as a C2b
+  finding. Project lead ruling (2026-12-07): the named-permission form is not used, because the
+  permissions are static and can cause blocking permission checks, and polpAudit determines them at
+  deployment. The rubric needs amending so a plain `doPrivileged` bounded by the class's own grants
+  is not reported as over-broad; the check moves to reviewing the polpAudit-generated grants for the
+  class's code source.

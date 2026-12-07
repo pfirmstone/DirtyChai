@@ -81,11 +81,30 @@ import java.util.concurrent.Callable;
  * AuthPermission check of the login context, which this test does not enter.
  *
  * <h2>Negative controls (AI_POLICY.md 5.3)</h2>
- * Nothing is claimed.  This test is Unix-only and was written on a Windows
- * host with no Unix build available, so it has been compiled but never run.
- * It must be run against a Linux or macOS build before it is relied on, and
- * its expected baseline result against current trunk is two failures
- * (first construction, and second construction after a denied first).
+ * Run on Linux x86_64 against a built image that predates the jdk-27+7
+ * merge, with the class under test compiled from the working tree and loaded
+ * with --patch-module jdk.security.auth plus --add-exports
+ * java.base/jdk.internal.util=jdk.security.auth.  The image's own UnixSystem
+ * is the old JNI one, so the upstream FFM version is also patched in.  The
+ * source tree was not modified.  Not run on a full rebuild, and not on macOS.
+ *
+ * <ol>
+ * <li>M0: UnixSystem as merged from upstream 8277489 (FFM, nothing
+ *     privileged).
+ *     OBSERVED: two checks FAIL - the first construction throws
+ *     ExceptionInInitializerError whose root cause is AccessControlException
+ *     for NativeInvocationPermission "native-linker", and the construction
+ *     after it throws NoClassDefFoundError, "Could not initialize class
+ *     UnixSystem".  The two hole-side checks pass.</li>
+ * <li>M1: the working-tree UnixSystem, FFM setup in nested class N and one
+ *     doPrivileged around new N().
+ *     OBSERVED: four of four checks pass.</li>
+ * <li>M2: M1 with the doPrivileged removed, the same call made directly.
+ *     OBSERVED: two checks FAIL - the first construction, with the same
+ *     root cause as M0, and the construction after it, now
+ *     NoClassDefFoundError for UnixSystem$N.  So the privileged block is what
+ *     the test depends on.</li>
+ * </ol>
  */
 @SuppressWarnings("removal")
 public class UnixSystemCallerPermissionTest {

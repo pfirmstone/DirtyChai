@@ -41,6 +41,8 @@ import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.VarHandle;
 
+import java.security.AccessController;
+
 import static java.lang.foreign.MemoryLayout.PathElement.groupElement;
 
 /**
@@ -71,6 +73,12 @@ public class UnixSystem {
      * The current list of groups.
      */
     protected long[] groups;
+
+  /**
+   * The native implementation of UnixSystem.  Note two space indending to
+   * preserve original spacing of fields for mergability.
+   */
+  private static class N {
 
     private static final Linker LINKER = Linker.nativeLinker();
     private static final SymbolLookup SYMBOL_LOOKUP = SymbolLookup.loaderLookup()
@@ -149,10 +157,26 @@ public class UnixSystem {
     private static final int GETPW_R_SIZE_MAX = 4096;
 
     /**
-     * Instantiate a {@code UnixSystem} and load
-     * the native library to access the underlying system information.
-     */
-    public UnixSystem() {
+        * The current username.
+        */
+    private String username;
+
+    /**
+        * The current user ID.
+        */
+    private long uid;
+
+    /**
+        * The current group ID.
+        */
+    private long gid;
+
+    /**
+        * The current list of groups.
+        */
+    private long[] groups;
+
+    private N() {
         // The FFM code has only been tested on multiple platforms
         // (including macOS, Linux, AIX, etc) and might fail on other
         // *nix systems. Especially, the `passwd` struct could be defined
@@ -213,6 +237,21 @@ public class UnixSystem {
             error.initCause(t);
             throw error;
         }
+    }
+  }
+
+    /**
+     * Instantiate a {@code UnixSystem} and load
+     * the native library to access the underlying system information.
+     */
+    public UnixSystem() {
+        N nat = AccessController.doPrivileged((java.security.PrivilegedAction<N>) () -> {
+            return new N();
+        });
+        this.username = nat.username;
+        this.uid = nat.uid;
+        this.gid = nat.gid;
+        this.groups = nat.groups;
     }
 
     /**

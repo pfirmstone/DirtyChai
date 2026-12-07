@@ -70,10 +70,23 @@ import java.util.List;
  * </ol>
  *
  * <h2>Negative controls (AI_POLICY.md 5.3)</h2>
- * Nothing is claimed.  This test is Unix-only and was written on a Windows
- * host with no Unix build available, so it has been compiled but never run.
- * Its expected baseline result against current trunk is two failures
- * (denial is not a SecurityException; granted move does not succeed).
+ * Run on Linux x86_64 against a built image that predates the jdk-27+7
+ * merge, with the merged UnixSecureDirectoryStream from the working tree
+ * compiled and loaded with --patch-module java.base.  Mutations were applied
+ * to a copy; the source tree was not modified.  Not run on macOS.
+ *
+ * <ol>
+ * <li>M0: the merged working-tree file.
+ *     OBSERVED: two checks FAIL - the denial is a NullPointerException, not a
+ *     SecurityException, and the granted move throws NullPointerException.
+ *     The control and "the file must not move without permission" pass.</li>
+ * <li>M1: M0 with the destination check skipped when the target is null
+ *     (the naive null-guard).
+ *     OBSERVED: three checks FAIL - "move to the working directory was NOT
+ *     denied" and "the file MOVED without write permission on the
+ *     destination", which show the hole-side check is load-bearing, and the
+ *     granted-phase move, which fails only because the file already moved.</li>
+ * </ol>
  */
 @SuppressWarnings("removal")
 public class SecureDirectoryStreamMoveCwdTest {
