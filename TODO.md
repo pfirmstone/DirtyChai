@@ -34,9 +34,11 @@ Refined 2026-11-29, after tracing and tests (all intended, per the project lead)
 - A platform thread forked in a `StructuredTaskScope` does see the Subject, through standard
   `ScopedValue` inheritance, bounded by the scope (RL-DIRTYCHAI-0023). So the rule is "a
   binding never outlives the extent on a platform thread", not "platform threads never see it".
-- Workers of a platform `ThreadFactory` created inside `callAs` carry the creator's principals
-  in their inherited `AccessControlContext`, but have no current Subject. That is the
-  supported route to principal-aware pooled platform work (`SECURITY_MODEL.md` 11.6.1).
+- Superseded 2026-12-06 by the project lead: workers of a platform `ThreadFactory` created
+  inside `callAs` do NOT carry the creator's principals (the factory captures with
+  `getStackContext()`, like every other creation path). Inherited principals without the
+  Subject would surprise developers; pooled platform work that needs the user runs its task in
+  `Subject.callAs(...)` in the worker (`SECURITY_MODEL.md` 10.3, 11.6.1).
 
 Two consequences follow, and they pull in opposite directions:
 
@@ -314,7 +316,8 @@ Javadoc items still outstanding, in priority order (offsets as of 2026-11-29):
 2. **State that a virtual thread's binding can outlive the `callAs` call**, and that the
    snapshot is taken at construction, on the constructing thread.
 3. **Platform threads:** no current Subject, stated positively; the `StructuredTaskScope`
-   fork exception; the platform-factory route for principal-aware pooled work.
+   fork exception; principal-aware pooled work via `Subject.callAs(...)` in the worker (a
+   platform factory does not pass principals on).
 4. **"compatible with virtual threads"** (~70) still asserts nothing checkable.
 5. Remaining §2 and §3 items.
 6. `AccessController.getStackContext()`'s own javadoc and the comment in its body: the

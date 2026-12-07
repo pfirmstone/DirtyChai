@@ -50,8 +50,8 @@ Use this path first, then return to the deeper sections below.
 
 4. **Use Subject-aware execution where policy requires principals**:
    - Wrap entrypoints in `Subject.callAs(...)`. `Subject.doAs(...)` is retained for backward compatibility only; new code should prefer `Subject.callAs(...)`.
-   - Use `Thread.Builder` / `ThreadFactory` inside that scope for consistent Subject-aware context inheritance.
-   - Create executors using those factories within the same scope so worker threads inherit the intended context baseline.
+   - Virtual threads started inside that scope carry the Subject. Platform threads, including those made by a platform `ThreadFactory`, do not inherit the user's principals; a platform worker that must act as the user runs its task inside its own `Subject.callAs(...)` (section 10.3).
+   - Create executors using those factories within the scope that matters for any other context (code, class loader), not for user identity.
 
 ### Why `polpAudit` first?
 
@@ -574,17 +574,17 @@ A thread created inside `Subject.callAs(...)` can receive the user identity in t
 - `callAs(Callable, UserSubject...)` binds a **private copy** of the caller's array and checks the copy, so later writes to the caller's array change nothing. A child sees the full set through `currentAll()`.
 - Re-binding the Subject does not change a task's behaviour: an unchecked exception thrown by a virtual-thread task reaches its `UncaughtExceptionHandler` unwrapped, as it would with no Subject.
 
-**Inherited `AccessControlContext`.** The live Subject is folded into every domain, inherited ones included, at each `getContext()` (section 10.2), so a thread's inherited context does not need the user's principals in order to apply the *current* user. Principals stored there matter only where no Subject is live at check time, which is the pooled platform worker. So:
+**Inherited `AccessControlContext`.** The live Subject is folded into every domain, inherited ones included, at each `getContext()` (section 10.2), so a thread's inherited context does not need the user's principals in order to apply the *current* user. Principals stored there would matter only where no Subject is live at check time, such as a pooled platform worker, and storing them there is deliberately not done: a worker that inherited its creator's principals, with no Subject of its own, would surprise developers and could keep them after the user has gone. So no creation path stores user principals:
 
 | Created by | Inherited context captured with | User principals stored? |
 |---|---|---|
 | Public platform constructors (`new Thread(...)`) | `getStackContext()` | No |
 | `Thread.ofPlatform().unstarted()` / `start()` | `getStackContext()` | No |
-| **`Thread.ofPlatform().factory()`** | **`getContext()`** | **Yes: the creator's, for every thread the factory makes** |
+| `Thread.ofPlatform().factory()` | `getStackContext()` | No (a worker that needs the user runs its task in `Subject.callAs(...)`) |
 | `Thread.ofVirtual().unstarted()` / `start()`, `Thread.startVirtualThread` | `getStackContext()` | No (the thread carries the Subject itself) |
 | `Thread.ofVirtual().factory()` | `getStackContext()` | No (each thread takes the submitter's Subject) |
 
-A platform `ThreadFactory` created inside `callAs` is the supported way to get principal-aware pooled platform work (section 11.6.1). Its cost: the factory stamps its *creator's* principals into all its workers, so a factory created lazily during one user's request gives that user's principals to every later worker. Such grants fail closed for other users, but a `polpAudit` run records them against whichever user triggered the factory. Create principal-aware factories deliberately, in the scope you intend.
+A platform `ThreadFactory` created inside `callAs` does **not** pass the user's principals to its workers (ruling by the project lead, 2026-12-06; it reverses the 2026-11-29 rule that the platform factory was the one exception). Principals inherited without the Subject would surprise developers on long-lived, pooled platform threads. A developer who wants pooled platform work to run as a user wraps the task in `Subject.callAs(...)` inside the worker, so the binding is explicit and bounded by the call. A `polpAudit` run therefore records such work against the Subject bound by that `callAs`, not against whichever user happened to create the factory.
 
 Evidence: `test/jdk/ai/javax/security/auth/Subject/SubjectThreadPropagationTest.java`, `CallAsDefensiveCopyTest.java` and `VirtualThreadUncaughtExceptionTest.java` (Zone T), each with recorded negative controls.
 
@@ -649,17 +649,17 @@ The audit of other `java.base` sites that pair `doPrivileged` with thread creati
 The implementation distinguishes context capture behavior:
 
 - **`Thread.ofPlatform()` / `Thread.ofVirtual()` builders** capture an `AccessControlContext` at builder `unstarted()` / `factory()` creation points and propagate that captured context to created threads/factories.
-- **Only the platform `factory()` captures with `AccessController.getContext()`**, so only it stores the active scoped `UserSubject` principals. Every other creation path, including the public platform-thread constructors when no explicit inherited `AccessControlContext` is supplied, captures with `AccessController.getStackContext()`, which stores no user principals. See the table in section 10.3.
+- **No creation path captures with `AccessController.getContext()`.** Every one, including both `factory()` methods and the public platform-thread constructors when no explicit inherited `AccessControlContext` is supplied, captures with `AccessController.getStackContext()`, which stores no user principals. See the table in section 10.3.
 - **Inside `Subject.doAs(...)`** the same rules apply: `doAs` binds its subject in `SCOPED_SUBJECT` exactly as `callAs` does (section 10.2).
 
-The platform `factory()` is therefore the explicit mechanism for principal-aware pooled platform work; a one-off platform thread never keeps the user's principals.
+A platform thread, one-off or made by a factory, therefore never keeps the user's principals; pooled platform work that must act as a user binds the Subject itself with `Subject.callAs(...)` in the worker.
 
 ### 11.3 Platform thread builder behavior
 
 For platform builders:
 
 1. Permission check for `createPlatformThread`
-2. Capture caller context: `factory()` uses `AccessController.getContext()`, which injects the active scoped non-`WorkerSubject` identities when inside `Subject.callAs(...)`; `unstarted()` / `start()` use `AccessController.getStackContext()`, which does not
+2. Capture caller context: `factory()` and `unstarted()` / `start()` all use `AccessController.getStackContext()`, which does not inject the active scoped non-`WorkerSubject` identities from `Subject.callAs(...)`
 3. Create thread/factory with captured inherited security context
 4. Apply group/priority/daemon/UEH builder options
 
@@ -674,7 +674,7 @@ For virtual builders:
 
 ### 11.5 Security implication
 
-For Subject-aware authorization: on virtual threads, run the work inside the intended `Subject.callAs(...)` scope, or submit it from there; the thread carries the Subject for its task. For pooled platform work, create the platform `ThreadFactory` (or the executor built on it) inside the intended scope; its workers then carry that scope's principals. A one-off platform thread carries no user identity. `Subject.doAs(...)` remains available and follows the same scoped-subject rules (section 10.2).
+For Subject-aware authorization: on virtual threads, run the work inside the intended `Subject.callAs(...)` scope, or submit it from there; the thread carries the Subject for its task. For pooled platform work, run each task inside `Subject.callAs(...)` in the worker; creating the platform `ThreadFactory` (or the executor built on it) inside a scope does not give its workers that scope's principals. A platform thread carries no user identity of its own. `Subject.doAs(...)` remains available and follows the same scoped-subject rules (section 10.2).
 
 ### 11.6 Executors, ThreadFactory, Thread, and AccessControlContext
 
@@ -683,27 +683,27 @@ This section mirrors the thread-creation analysis for adjacent APIs that define 
 #### 11.6.1 `Executors`
 
 - `Executors.newVirtualThreadPerTaskExecutor()` delegates to `Thread.ofVirtual().factory()`. Each task's thread is constructed on the submitting thread, so the task runs as the **submitter's** Subject, whatever scope the executor was created in. A server can use one to respond to listeners as itself, provided it submits from its own scope rather than from inside a client's call.
-- `Executors.defaultThreadFactory()` returns a platform builder-based factory (`Thread.ofPlatform()...factory()`), so its workers inherit the principals of the scope the factory was created in (section 10.3).
+- `Executors.defaultThreadFactory()` returns a platform builder-based factory (`Thread.ofPlatform()...factory()`), so its workers inherit no user principals, whatever scope the factory was created in (section 10.3).
 - `Executors.privilegedThreadFactory()` explicitly captures `AccessControlContext` and context class loader at factory creation, then runs work under `AccessController.doPrivileged(..., capturedContext)`.
 
-**Operational guidance:** construct platform-thread executor services in the intended Subject scope (`Subject.callAs(...)` / `Subject.doAs(...)`) when policy grants require principal-aware execution, and do not create them lazily inside an arbitrary user's request. For virtual-thread executors, the scope that matters is the submitter's.
+**Operational guidance:** when policy grants require principal-aware execution on a platform-thread executor, have each task run inside `Subject.callAs(...)`; the scope the executor was created in does not matter for user identity. For virtual-thread executors, the scope that matters is the submitter's.
 
 #### 11.6.2 `ThreadFactory`
 
 - `Thread.Builder.factory()` checks `RuntimePermission("createPlatformThread")` or `RuntimePermission("createVirtualThread")` at factory creation.
-- Builder factories store captured `AccessControlContext` and apply it to each `newThread(...)` call, yielding consistent inherited security context across produced threads. Only the platform factory's captured context includes user principals (section 10.3).
+- Builder factories store captured `AccessControlContext` and apply it to each `newThread(...)` call, yielding consistent inherited security context across produced threads. No factory's captured context includes user principals (section 10.3).
 - This is stronger and more predictable for Subject propagation than ad-hoc thread construction in mixed caller contexts.
 
 #### 11.6.3 `Thread` (constructors and builders)
 
 - Public platform-thread constructors perform platform-thread permission/checkAccess flow and set inherited context from either an explicit `AccessControlContext` parameter or `AccessController.getStackContext()`, so they do not capture `Subject.callAs(...)`-scoped user subjects.
 - `Thread.ofPlatform()` / `Thread.ofVirtual()` builder paths implement the capture rules in the section 10.3 table for both `unstarted/start` and `factory`.
-- The platform `factory()` is the mechanism to use when pooled platform work must carry a user's principals.
+- Pooled platform work that must carry a user's principals binds them with `Subject.callAs(...)` in the worker; the platform `factory()` does not capture them.
 
 #### 11.6.4 `AccessControlContext` and `AccessController.getContext()`
 
 - `AccessController.getContext()` snapshots current effective context (including inherited context and limited-privilege scope), then injects any active scoped non-`WorkerSubject` identities from `Subject.callAs(...)` before returning the optimized `AccessControlContext`.
-- `AccessController.getStackContext()` takes the same snapshot without injecting the scoped subjects. Thread creation (except the platform `factory()`) and `Subject.doAs(...)` use it to capture a context that holds no user principals. It replaced the earlier `STACK_CONTEXT` scoped flag, which made `getContext()` skip the injection while it was bound.
+- `AccessController.getStackContext()` takes the same snapshot without injecting the scoped subjects. All thread creation, including both `factory()` methods, and `Subject.doAs(...)` use it to capture a context that holds no user principals. It replaced the earlier `STACK_CONTEXT` scoped flag, which made `getContext()` skip the injection while it was bound.
 - `AccessControlContext.checkPermission(...)` evaluates against the encapsulated context (not merely the current thread at check site), enabling safe handoff to worker execution paths.
 - Dirty Chai retains authorization-focused ACC behavior and hardens context construction so unauthorized context creation does not result in privilege escalation.
 

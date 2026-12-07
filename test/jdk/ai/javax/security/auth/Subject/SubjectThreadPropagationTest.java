@@ -26,11 +26,13 @@
  *          platform thread forked in a StructuredTaskScope, which sees it
  *          for the life of the scope.  A one-off thread's inherited
  *          AccessControlContext never holds the user's principals, so no
- *          platform thread keeps them after the call; a platform
- *          ThreadFactory created inside the call does, so its workers are
- *          principal-aware (SECURITY_MODEL.md sections 10.3 and 11.6.1).  A
- *          virtual ThreadFactory does not, because each virtual thread takes
- *          the submitter's Subject.  Subject.doAs captures a code-only
+ *          platform thread keeps them after the call; neither does a
+ *          platform ThreadFactory created inside the call, because inherited
+ *          principals would surprise developers (a worker that wants the
+ *          user runs its task in its own Subject.callAs; SECURITY_MODEL.md
+ *          sections 10.3 and 11.6.1).  A virtual ThreadFactory does not
+ *          either, because each virtual thread takes the submitter's
+ *          Subject.  Subject.doAs captures a code-only
  *          caller context, so the enclosing user's principals do not reach
  *          it (section 10.2).  Rules stated by the project lead 2026-11-29;
  *          the StructuredTaskScope platform fork is ruling RL-DIRTYCHAI-0023.
@@ -74,9 +76,11 @@ import javax.security.auth.x500.X500Principal;
  *     context", "startVirtualThread context", "virtual factory context": the
  *     inherited AccessControlContext of each such thread created inside
  *     callAs(U) holds no domain carrying U's principal.</li>
- * <li>"platform factory context": a worker made, outside any call, by
- *     Thread.ofPlatform().factory() created inside callAs(U) inherits a
- *     context with U's principal on its domains.</li>
+ * <li>"platform factory context": the inherited AccessControlContext of a
+ *     worker made, outside any call, by Thread.ofPlatform().factory()
+ *     created inside callAs(U) holds no domain carrying U's principal (project
+ *     lead ruling 2026-12-06; this reverses the 2026-11-29 rule that the
+ *     platform factory is the one path that stores them).</li>
  * <li>"doAs caller context": inside Subject.doAs(S) nested in callAs(U),
  *     getContext() has no domain carrying U's principal.</li>
  * </ol>
@@ -103,9 +107,11 @@ import javax.security.auth.x500.X500Principal;
  *     AccessController.getContext() instead of getStackContext().
  *     EXPECTED: "one-off platform context" fails.
  *     OBSERVED: only that check FAIL ("carries U").</li>
- * <li>M2: ThreadBuilders platform factory() captures with getStackContext().
+ * <li>M2: ThreadBuilders platform factory() captures with getContext().
  *     EXPECTED: "platform factory context" fails.
- *     OBSERVED: only that check FAIL.</li>
+ *     OBSERVED (2026-12-06, see revision below): only that check FAIL
+ *     ("carries U").  Before the revision the test required the opposite
+ *     and M2 was the capture with getStackContext().</li>
  * <li>M3: Subject.doAs captures with getContext().
  *     EXPECTED: "doAs caller context" fails.
  *     OBSERVED: only that check FAIL ("carries U").</li>
@@ -123,6 +129,15 @@ import javax.security.auth.x500.X500Principal;
  * <li>M8: ThreadBuilders virtual factory() captures with getContext().
  *     OBSERVED: only "virtual factory context" FAIL.</li>
  * </ol>
+ *
+ * <h2>Revision of 2026-12-06: platform factory</h2>
+ * OBSERVED, DirtyChai windows-x86_64 build, jtreg, 2026-12-06 13:56 AEST:
+ * "platform factory context" FAIL ("does not carry U") with every other check
+ * PASS.  The source had moved to getStackContext() in the factory (#241) and
+ * the project lead confirmed that is intended: a platform worker that inherits
+ * its creator's principals would surprise developers, and a developer who
+ * wants the user runs the worker's task in Subject.callAs.  The check now
+ * requires that the factory's workers do not carry U.
  */
 public class SubjectThreadPropagationTest {
 
@@ -279,8 +294,7 @@ public class SubjectThreadPropagationTest {
         check("virtual factory context",
                 !carriesU(inherited(virtualFactory.get().newThread(() -> { }))), "carries U");
         check("platform factory context",
-                carriesU(inherited(platformFactory.get().newThread(() -> { }))),
-                "worker of a factory created inside callAs does not carry U");
+                !carriesU(inherited(platformFactory.get().newThread(() -> { }))), "carries U");
 
         // 8: doAs nested in callAs captures a code-only caller context.
         Subject service = new Subject(true, Set.of(new X500Principal("CN=service")),

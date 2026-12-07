@@ -109,6 +109,17 @@ import jdk.test.lib.process.ProcessTools;
  * Loopback range, socket replay and malformed-range checks (2026-10-18, with
  * socketName writing the parsed bounds): pass; the malformed setting falls
  * back to {@code 32768-65535} and the replay is granted fresh ephemeral ports.
+ *
+ * <h2>Revision of 2026-12-06: ports bound inside the range</h2>
+ * OBSERVED, DirtyChai windows-x86_64 build, jtreg, 2026-12-06 13:55 AEST: 8
+ * failures, all "expected one loopback SocketPermission" or "exact loopback
+ * port recorded".  The host's dynamic port range is 10000-65000 (netsh), the
+ * child's port 0 gave 32513 and 32514, below 32768, and the writer correctly
+ * kept ports outside its range as exact ports.  The test assumed the OS
+ * allocates inside 32768-65535.  The child now binds the listening and client
+ * ports inside that range and listens once on port 0 for the
+ * {@code localhost:0} grant, so the range-widening invariant is exercised
+ * whatever the OS allocator does.  The invariant defended is unchanged.
  */
 public class SecurityPolicyWriterSocketTest {
 
@@ -134,14 +145,55 @@ public class SecurityPolicyWriterSocketTest {
             String back = Files.readString(tmp);
             Files.delete(tmp);
 
+            // The writer's default range is 32768-65535, which is not what every OS
+            // hands out for port 0 (this Windows host allocates from 10000-65000, and
+            // the accept permission names the client's local port).  Connect and
+            // accept therefore use ports bound explicitly inside the range; a
+            // separate listen on port 0 keeps the "localhost:0" grant exercised.
             InetAddress lo = InetAddress.getLoopbackAddress();
-            try (ServerSocket server = new ServerSocket(0, 1, lo);          // listen on localhost:0
-                 Socket client = new Socket(lo, server.getLocalPort());    // connect to an ephemeral port
-                 Socket accepted = server.accept()) {                      // accept from an ephemeral port
-                System.out.println("CHILD socket port=" + server.getLocalPort());
+            new ServerSocket(0, 1, lo).close();                             // listen on localhost:0
+            try (ServerSocket server = bindServer(lo);                      // listen on a port in the range
+                 Socket client = connectClient(lo, server.getLocalPort());  // connect to a port in the range
+                 Socket accepted = server.accept()) {                       // accept from a port in the range
+                System.out.println("CHILD socket port=" + server.getLocalPort()
+                        + " client=" + client.getLocalPort());
             }
             System.out.println("CHILD done replay=" + replay + " marker=" + marker + " tmp=" + back);
         }
+    }
+
+    static final int RANGE_LOW = 32768, RANGE_HIGH = 65535;
+
+    private static int randomRangePort() {
+        return RANGE_LOW + java.util.concurrent.ThreadLocalRandom.current().nextInt(RANGE_HIGH - RANGE_LOW + 1);
+    }
+
+    private static ServerSocket bindServer(InetAddress lo) throws IOException {
+        for (int i = 0; i < 100; i++) {
+            ServerSocket server = new ServerSocket();
+            try {
+                server.bind(new java.net.InetSocketAddress(lo, randomRangePort()), 1);
+                return server;
+            } catch (java.net.BindException e) {
+                server.close();                                       // port in use: try another
+            }
+        }
+        throw new IOException("no free loopback port in " + DEFAULT_RANGE);
+    }
+
+    private static Socket connectClient(InetAddress lo, int serverPort) throws IOException {
+        for (int i = 0; i < 100; i++) {
+            Socket client = new Socket();
+            try {
+                client.bind(new java.net.InetSocketAddress(lo, randomRangePort()));
+            } catch (java.net.BindException e) {
+                client.close();                                       // port in use: try another
+                continue;
+            }
+            client.connect(new java.net.InetSocketAddress(lo, serverPort));
+            return client;
+        }
+        throw new IOException("no free loopback client port in " + DEFAULT_RANGE);
     }
 
     public static void main(String[] args) throws Exception {
