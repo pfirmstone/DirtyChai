@@ -32,7 +32,7 @@
 
 ## Overview
 
-Dirty Chai is a community fork of [OpenJDK](https://openjdk.org/) that retains and actively improves Java's Authorization infrastructure. No attempt is made to sandbox untrusted code; instead, the project goals are:
+Dirty Chai is a community fork of [OpenJDK](https://openjdk.org/) that retains and actively improves Java's Authorization infrastructure. No attempt is made to sandbox untrusted code inside the JVM; instead, the project goals are:
 
 - **Prevent loading of untrusted code** — whitelist trusted code sources via policy.
 - **Break gadget attack chains** — deny the permissions attackers need to complete an exploit.
@@ -42,7 +42,7 @@ Dirty Chai is a community fork of [OpenJDK](https://openjdk.org/) that retains a
 - **High performance and scalability** — `ConcurrentPolicyFile` is designed for modern, high-throughput deployments.
 - **Practical tooling, not vaporware** — improve Java security against injection-style attacks using Principle of Least Privilege (POLP) whitelisting.
 
-> Developers interested in **sandboxing untrusted code** should investigate [GraalVM Espresso](https://www.graalvm.org/latest/reference-manual/espresso/) or Graal process isolation instead.
+> **Running untrusted code.** Dirty Chai does not try to contain untrusted code in a JVM it shares with trusted code (see "Fundamental In-Process Limits" in [PROCESS_ISOLATION.md](PROCESS_ISOLATION.md)). The companion project [JGDMS](https://github.com/pfirmstone/JGDMS) is designing a **system isolation** architecture for that case ([design](https://github.com/pfirmstone/JGDMS/blob/trunk/JGDMS/docs/relay-isolation/DESIGN-security.md)). Untrusted or third-party code runs in a Dirty Chai JVM on a separate machine or virtual machine, reached only through a relay. That machine holds no keys or identity credentials and accepts only a fixed set of launcher instructions, so code that escapes its JVM finds nothing there to steal. Trusted code can instead run under **process isolation**: a separate JVM on the client's own host, under its own operating-system user. Process isolation contains crashes and hangs; it is not a defence against malicious code. This work is at the design stage and is not yet released.
 
 The source tree also contains two utilities inherited from upstream OpenJDK, each with its own README (they are not Dirty Chai tools):
 - [`src/utils/IdealGraphVisualizer`](src/utils/IdealGraphVisualizer/README.md) — graph visualization for compiler IR
@@ -262,7 +262,7 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines. Issues are t
 | Research improvements to Authorization and Authentication APIs | Ongoing |
 | Remove native ProtectionDomainCache | ✔ Done |
 
-> **Non-goal**: Sandboxing untrusted code. Dirty Chai focuses on user authorization — ensuring users have access only when using approved, policy-controlled code — and provides tooling to audit and limit the privileges requested by third-party code prior to deployment. Developers needing untrusted code sandboxing should consider Graal process isolation.
+> **Non-goal**: Sandboxing untrusted code inside the JVM. Dirty Chai focuses on user authorization — ensuring users have access only when using approved, policy-controlled code — and provides tooling to audit and limit the privileges requested by third-party code prior to deployment. Untrusted code belongs on a separate machine: see system isolation in the [Overview](#overview).
 
 ---
 

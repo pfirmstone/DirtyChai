@@ -407,9 +407,62 @@ human-authored (Zone D not adopted).
 | `test/jdk/ai/com/sun/security/auth/module/UnixSystemCallerPermissionTest.java` | 7-001 | run on Linux x86_64 (2026-12-07). Upstream FFM `UnixSystem`: 2 of 4 fail (first construction denied with `native-linker`, then `NoClassDefFoundError`). Working-tree holder `N` with `doPrivileged`: 4 of 4 pass. Same class with the `doPrivileged` removed: 2 of 4 fail again. |
 | `test/jdk/ai/java/nio/file/SecureDirectoryStreamMoveCwdTest.java` | 7-002 | run on Linux x86_64 (2026-12-07). Merged file: 2 of 4 fail (`NullPointerException` instead of `SecurityException`, and the granted move fails). Naive null-guard mutation: the file moves without destination write permission, caught by the hole-side checks. |
 
-Linux runs used a built image that predates the jdk-27+7 merge, with the working-tree classes
-(`UnixSystem`, `UnixSecureDirectoryStream`) loaded by `--patch-module`; they were not run on a full
-rebuild or on macOS. The expected-red checks keep `tierAI` red until the fixes land, by design.
+The first Linux runs used an image that predates the jdk-27+7 merge, with the working-tree classes
+loaded by `--patch-module`. A full rebuild of the working tree on Linux x86_64 (release, 27 minutes,
+2026-12-07) then gave the same results with nothing patched: `UnixSystemCallerPermissionTest` 4 of 4,
+`SecureDirectoryStreamMoveCwdTest` 2 of 4 fail, `SymbolLookupPlumbingPermissionTest` 5 of 6. Not run
+on macOS. The expected-red checks keep `tierAI` red until the fixes land, by design.
+
+Whole `tierAI` on that rebuild: 32 passed, 3 failed. Two failures are the expected-red tests above. The
+third, `ai/au/zeus/jdk/authorization/tool/SecurityPolicyWriterSocketTest`, **fails intermittently and
+is not a regression from this merge**: the replay under the policy that polpAudit wrote fails with
+`AccessControlException` for `PropertyPermission "jdk.net.ephemeralPortRange.low" read`, raised in the
+static initialiser reached from `SocketPermission.inRange` while `ConcurrentPolicyFile.implies` is
+evaluating a `SocketPermission`. On the **pre-merge Linux image** (built 2026-11-16 from `76ecc4f367f`)
+the same test failed 4 of 9 runs and passed 5 (2026-12-07); a rebuild of `76ecc4f367f` and of
+`a10e9857329` each failed their one run. In passing runs the written policy contains both
+`ephemeralPortRange` permissions; in failing runs it does not, so polpAudit's recording of that
+property read is non-deterministic. A bisect is therefore meaningless for this test.
+
+**Cause found (2026-12-07), a polpAudit gap, not a merge effect.** The audited workload never reads the
+property: the audit runs against an empty policy, so `SocketPermissionCollection.implies` has nothing to
+compare and never reaches `inRange`. `SocketPermission$EphemeralRange` is first initialised by the
+writer's own shutdown thread (`-Xlog:class+init`: "SecurityPolicyWriter policy creation thread"), when
+`SecurityPolicyWriter`'s grant loop calls `pc.implies(p)` on a `Permissions` collection that now holds
+SocketPermissions. That read goes through `checkPermission` and is recorded into `domainPermissions`
+(a `ConcurrentHashMap`) while the loop is iterating the same map. A new key whose bucket lies after the
+iterator's position is written; one whose bucket lies before it is not. The key hash comes from the
+code-source URI, so the outcome depends on the path of the classes directory and nothing else: the same
+audit child, same workload, run from 20 copies of the classes in differently named directories, recorded
+the property in 2 and lost it in 18 (20 repeats from one directory: 0 of 20). In the recorded runs the
+test-classes grant (the one holding the SocketPermissions) is written first and `java.base`
+`java.net.SocketPermission` after it; in the lost run the order is reversed. The read is a genuine
+requirement of the deployed policy, because any policy holding a SocketPermission triggers it under the
+real SM, so the replay failure is correct and the written policy is incomplete. Options, for a human to
+choose and write: (a) re-iterate until `domainPermissions` stops growing, which fixes this instance and
+any like it where the writer's own evaluation triggers a read; (b) have the writer add the two
+`ephemeralPortRange` reads to a `java.net.SocketPermission` grant whenever it writes a SocketPermission,
+which is deterministic but is a list that must be kept current; (c) evaluate against a populated policy
+during the audit so the code paths run under the SM. (a) is smallest. `prePolpAudit` is not a fit as it
+stands: it only decorates a grant whose domain was already seen. Status of the test: flaky by path until
+one of these is done.
+
+**Verified by instrumentation (2026-12-08), recursion ruled out.** `SecurityPolicyWriter` copied to a
+scratch directory, instrumented, compiled with `--patch-module java.base` over the 2026-11-16 image
+(`76ecc4f367f`; the source file is identical at `a10e9857329`), and run on the same audit child from 22
+differently named classes directories. In a lost run: `ITER-START mapSize=19`; both `ephemeralPortRange`
+reads are recorded on the writer thread with `added=true` and `inMap=true` (map size 20, key
+`jrt:/java.base/java.net.SocketPermission`); `ITER-END mapSize=22`; that entry is then reported as
+never visited by the iterator. So the permission reaches `domainPermissions`, no recursion guard drops
+it, and the loss is the iterator missing entries added during iteration. 2 of the 22 directories wrote
+it (in the recorded run the entry is visited after it is added). The same pass also loses **two other
+domains in every run, including the recorded ones**: `jrt:/java.base/sun.net.InetAddressCachePolicy`
+(PropertyPermission `sun.net.inetaddr.ttl` read, SecurityPermission `getProperty.networkaddress.cache.ttl`
+and `.negative.ttl`) and `jrt:/java.base/java.net.InetAddress` (FilePermission read on
+`META-INF/services/java.net.spi.InetAddressResolverProvider` under the classes directory). Whether a
+replay needs them is not checked; the test replay passes in the recorded runs without them. Option (a)
+above would capture all three; that it does is not tested. The instrumented source and results were in
+`~/claude-scratch-dirtychai-20261208` on the Linux box; the checkout there was not touched.
 
 ### 7.6 Checked, no finding
 
