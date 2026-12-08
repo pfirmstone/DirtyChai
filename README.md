@@ -21,6 +21,7 @@
 - [Vulnerabilities Addressed](#vulnerabilities-addressed)
 - [Security Hardening Roadmap](#security-hardening-roadmap)
 - [Relevant Presentations](#relevant-presentations)
+- [Isolation and Timing Channel Research](#isolation-and-timing-channel-research)
 - [Security Tooling](#security-tooling)
 - [Complexity and Maintenance](#complexity-and-maintenance)
 - [Simplification](#simplification)
@@ -42,7 +43,7 @@ Dirty Chai is a community fork of [OpenJDK](https://openjdk.org/) that retains a
 - **High performance and scalability** — `ConcurrentPolicyFile` is designed for modern, high-throughput deployments.
 - **Practical tooling, not vaporware** — improve Java security against injection-style attacks using Principle of Least Privilege (POLP) whitelisting.
 
-> **Running untrusted code.** Dirty Chai does not try to contain untrusted code in a JVM it shares with trusted code (see "Fundamental In-Process Limits" in [PROCESS_ISOLATION.md](PROCESS_ISOLATION.md)). The companion project [JGDMS](https://github.com/pfirmstone/JGDMS) is designing a **system isolation** architecture for that case ([design](https://github.com/pfirmstone/JGDMS/blob/trunk/JGDMS/docs/relay-isolation/DESIGN-security.md)). Untrusted or third-party code runs in a Dirty Chai JVM on a separate physical machine, reached only through a relay; a virtual machine alone is not sufficient isolation for untrusted code. That machine holds no keys or identity credentials and accepts only a fixed set of launcher instructions, so code that escapes its JVM finds nothing there to steal. Trusted code can instead run under **process isolation**: a separate JVM on the client's own host, under its own operating-system user. Process isolation contains crashes and hangs; it is not a defence against malicious code. This work is at the design stage and is not yet released.
+> **Running untrusted code.** Dirty Chai does not try to contain untrusted code in a JVM it shares with trusted code (see "Fundamental In-Process Limits" in [PROCESS_ISOLATION.md](PROCESS_ISOLATION.md)). The companion project [JGDMS](https://github.com/pfirmstone/JGDMS) is designing a **system isolation** architecture for that case ([design](https://github.com/pfirmstone/JGDMS/blob/trunk/JGDMS/docs/relay-isolation/DESIGN-security.md)). Untrusted or third-party code runs in a Dirty Chai JVM on a separate physical machine, reached only through a relay; a virtual machine alone is not sufficient isolation for untrusted code (see [Isolation and Timing Channel Research](#isolation-and-timing-channel-research)). That machine holds no keys or identity credentials and accepts only a fixed set of launcher instructions, so code that escapes its JVM finds nothing there to steal. Trusted code can instead run under **process isolation**: a separate JVM on the client's own host, under its own operating-system user. Process isolation contains crashes and hangs; it is not a defence against malicious code. This work is at the design stage and is not yet released.
 
 The source tree also contains two utilities inherited from upstream OpenJDK, each with its own README (they are not Dirty Chai tools):
 - [`src/utils/IdealGraphVisualizer`](src/utils/IdealGraphVisualizer/README.md) — graph visualization for compiler IR
@@ -273,6 +274,40 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines. Issues are t
 - [Presentation 3](https://www.youtube.com/watch?v=8Qyghv00vEQ)
 - [Presentation 4](https://www.youtube.com/watch?v=Y8a5nB-vy78)
 - [Presentation 5](https://www.youtube.com/watch?v=0h8DWiOWGGA)
+
+---
+
+## Isolation and Timing Channel Research
+
+Background reading on why code that shares hardware with its victim is hard to isolate, for anyone who wants to follow the research. Timing channels through shared caches, branch predictors and similar processor state cross virtual machine boundaries. We know of no virtual machine or commodity hardware that prevents them; the work below is the closest.
+
+**Time protection (seL4 and RISC-V)**
+
+- [Time Protection project](https://trustworthy.systems/projects/timeprotection/) (Trustworthy Systems) — current status of the seL4 work on preventing timing channels, and of its verification.
+- [Time Protection: the Missing OS Abstraction](https://arxiv.org/pdf/1810.05345) (Ge, Yarom, Chothia, Heiser) — argues that an operating system must isolate domains in time as it does in memory; design, seL4 implementation and measurements on Arm and x86.
+- [Can We Prove Time Protection?](https://arxiv.org/pdf/1901.08338) (Heiser, Klein, Murray) — how such an implementation might be formally proved to close timing channels.
+- [Systematic Prevention of On-Core Timing Channels by Full Temporal Partitioning](https://arxiv.org/abs/2202.12029) (Wistoff, Schneider, Gürkaynak, Heiser, Benini) — proposes a RISC-V instruction, `fence.t`, that clears processor state between security domains, built on the open-source in-order CVA6 core. Research hardware, not a product.
+
+**Virtual machines in the cloud**
+
+- [Preventing side-channels in the cloud](https://www.microsoft.com/en-us/research/blog/preventing-side-channels-in-the-cloud/) (Microsoft Research) — what a large cloud provider does today (core scheduling, flushing processor state) and why newer cross-core attacks call for more.
+- [Core slicing: closing the gap between leaky confidential VMs and bare-metal cloud](https://usenix.org/system/files/osdi23-zhou-ziqiao.pdf) (Zhou et al., OSDI 2023) — confidential VMs remain open to hypervisor-level side channels; proposes giving each guest exclusive CPU cores.
+- [Core-gapped confidential VMs](https://doi.org/10.1145/3622781.3674190) (Castes, Baumann, ASPLOS 2024) — ensures that mutually distrusting code never shares a core, without trusting the hypervisor.
+- [Scheduler-based Defenses against Cross-VM Side-channels](https://scail.cs.wisc.edu/papers/usenixsec14-robsched.pdf) (Varadarajan, Ristenpart, Swift, USENIX Security 2014) — limits how often one VM can preempt another, which blunts cache attacks on a shared core.
+
+A separate physical machine removes the channels that come from shared hardware. It does not remove timing visible over the network, which a remote peer can still measure.
+
+**What the JGDMS design uses instead**
+
+The system isolation design therefore puts untrusted code on separate hardware rather than behind a hypervisor. As drawn in the issue of 2026-11-25 (design stage; the named parts are candidates, not final choices):
+
+- One rack case holds 24 small computer modules (SMARC form factor, NXP i.MX 95, in-order Cortex-A55 application cores) and one relay board.
+- Each module runs the code of one remote identity only and holds no keys.
+- Each module has an Ethernet link of its own to its own network controller port on the relay. There is no Ethernet switch, and no path from one module to another.
+- The relay is the only part of the case that reaches clients or services. It runs no downloaded code, and it releases traffic on a fixed tick in both directions to limit what can be learned from network timing.
+- Inside a module, the cores and the L3 cache are divided between the untrusted code and the system. Fan speeds do not follow load.
+
+Drawings: [Proxy host board layouts, issue of 2026-11-25](https://github.com/pfirmstone/JGDMS/blob/trunk/JGDMS/docs/LAYOUT-proxy-host-board-2026-11-25.html) (an HTML file; download it and open it in a browser to see the drawings). Requirements and open points: the "Case topology" section of the [design](https://github.com/pfirmstone/JGDMS/blob/trunk/JGDMS/docs/relay-isolation/DESIGN-security.md).
 
 ---
 
