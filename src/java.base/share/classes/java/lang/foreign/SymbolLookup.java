@@ -46,6 +46,8 @@ import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.BiFunction;
+import java.security.PrivilegedAction;
+import java.security.AccessController;
 
 /**
  * A <em>symbol lookup</em> retrieves the address of a symbol in one or more libraries.
@@ -249,7 +251,7 @@ public interface SymbolLookup {
                 ClassLoader.getSystemClassLoader();
         Arena loaderArena;// builtin loaders never go away
         if ((loader == null || loader instanceof BuiltinClassLoader)) {
-            loaderArena = Arena.global();
+            loaderArena = MemorySessionImpl.GLOBAL_SESSION.asArena();
         } else {
             MemorySessionImpl session = MemorySessionImpl.createHeap(loader);
             loaderArena = session.asArena();
@@ -261,19 +263,24 @@ public interface SymbolLookup {
             // note: ClassLoader::findNative supports a null loader
             NativeLibraries nativeLibraries = javaLangAccess.nativeLibrariesFor(loader);
             Map.Entry<String, Long> libNameAddress = nativeLibraries.findLibraryNameAddress(name);
-            long addr = 0;
+            long addr;
             if (libNameAddress != null){
                 Long val = libNameAddress.getValue();
                 if (val != null) addr = val;
-            } 
+                else addr = 0;
+            } else {
+                addr = 0;
+            }
             if (addr == 0L){
                 return Optional.empty();
             } else {
                 String libName = libNameAddress.getKey();
                 if (libName == null) libName = name;
                 new NativeInvocationPermission(libName).checkGuard(null);
-                return Optional.of(MemorySegment.ofAddress(addr)
+                return AccessController.doPrivileged((PrivilegedAction<Optional<MemorySegment>>) () -> {
+                    return Optional.of(MemorySegment.ofAddress(addr)
                                 .reinterpret(loaderArena, null)); // restricted
+                });
             }
         };
     }
@@ -366,12 +373,14 @@ public interface SymbolLookup {
             throw new IllegalArgumentException("Cannot open library: " + libDesc);
         }
         // register hook to unload library when 'libScope' becomes not alive
-        MemorySessionImpl.toMemorySession(libArena).addOrCleanupIfFail(new MemorySessionImpl.ResourceList.ResourceCleanup() {
+        final MemorySessionImpl session = MemorySessionImpl.toMemorySession(libArena);
+        session.addOrCleanupIfFail(new MemorySessionImpl.ResourceList.ResourceCleanup() {
             @Override
             public void cleanup() {
                 nativeLibraries.unload(library);
             }
         });
+        final Arena arenaImpl = session.asArena();
         return name -> {
             Objects.requireNonNull(name);
             if (Utils.containsNullChars(name)) return Optional.empty();
@@ -380,8 +389,10 @@ public interface SymbolLookup {
                 return Optional.empty();
             } else {
                 new NativeInvocationPermission(library.name()).checkGuard(null);
-                return Optional.of(MemorySegment.ofAddress(addr)
-                                .reinterpret(libArena, null));  // restricted
+                return AccessController.doPrivileged((PrivilegedAction<Optional<MemorySegment>>) () -> {
+                    return Optional.of(MemorySegment.ofAddress(addr)
+                                .reinterpret(arenaImpl, null));  // restricted
+                });
             }
         };
     }

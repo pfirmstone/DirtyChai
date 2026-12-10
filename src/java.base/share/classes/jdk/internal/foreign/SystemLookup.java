@@ -32,6 +32,7 @@ import jdk.internal.loader.RawNativeLibraries;
 import jdk.internal.util.OperatingSystem;
 import jdk.internal.util.StaticProperty;
 
+import java.io.IOException;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
 import java.lang.foreign.SequenceLayout;
@@ -68,39 +69,38 @@ public final class SystemLookup implements SymbolLookup {
     private static final SymbolLookup SYSTEM_LOOKUP = makeSystemLookup();
 
     private static SymbolLookup makeSystemLookup() {
-        try {
-            if (Utils.IS_WINDOWS) {
-                return makeWindowsLookup();
-            } else {
-                return sysLookup();
+        return AccessController.doPrivileged( new PrivilegedAction<SymbolLookup>() {
+            @Override
+            public SymbolLookup run() {
+                 try {
+                    if (Utils.IS_WINDOWS) {
+                        return makeWindowsLookup();
+                    } else {
+                        return sysLookup();
+                    }
+                } catch (SecurityException | ExceptionInInitializerError | NoClassDefFoundError ex) {
+                    // A class whose static initialiser failed (a permission denied there arrives
+                    // as one of these two errors) is not a library loading failure: do not hide it.
+                    throw ex;
+                } catch (Throwable ex) {
+                    // This can happen in the event of a library loading failure - e.g. if one of the libraries the
+                    // system lookup depends on cannot be loaded for some reason. In such extreme cases, rather than
+                    // fail, return a dummy lookup.
+                    return FALLBACK_LOOKUP;
+                }
             }
-        } catch (Throwable ex) {
-            // This can happen in the event of a library loading failure - e.g. if one of the libraries the
-            // system lookup depends on cannot be loaded for some reason. In such extreme cases, rather than
-            // fail, return a dummy lookup.
-            return FALLBACK_LOOKUP;
-        }
+        });
     }
 
     private static SymbolLookup makeWindowsLookup() {
         @SuppressWarnings("removal")
-        String systemRoot = AccessController.doPrivileged(new PrivilegedAction<>() {
-            @Override
-            public String run() {
-                return System.getenv("SystemRoot");
-            }
-        });
+        String systemRoot = System.getenv("SystemRoot");
         Path system32 = Path.of(systemRoot, "System32");
         Path ucrtbase = system32.resolve("ucrtbase.dll");
         Path msvcrt = system32.resolve("msvcrt.dll");
 
         @SuppressWarnings("removal")
-        boolean useUCRT = AccessController.doPrivileged(new PrivilegedAction<>() {
-            @Override
-            public Boolean run() {
-                return Files.exists(ucrtbase);
-            }
-        });
+        boolean useUCRT = Files.exists(ucrtbase);
         Path stdLib = useUCRT ? ucrtbase : msvcrt;
         SymbolLookup lookup = stdLibLookup(libs -> libs.load(stdLib));
 
@@ -112,10 +112,14 @@ public final class SystemLookup implements SymbolLookup {
             @SuppressWarnings("restricted")
             MemorySegment funcs = fallbackLibLookup.findOrThrow("funcs")
                     .reinterpret(WindowsFallbackSymbols.LAYOUT.byteSize());
-
-            Function<String, Optional<MemorySegment>> fallbackLookup = name -> Optional.ofNullable(WindowsFallbackSymbols.valueOfOrNull(name))
-                .map(symbol -> funcs.getAtIndex(ADDRESS, symbol.ordinal()));
-
+            // The function runs in the callers context, so we need to check the permission for the library that contains the function.
+            String libName = libraryName(stdLib);
+            Function<String, Optional<MemorySegment>> fallbackLookup = name -> {
+                WindowsFallbackSymbols symbol = WindowsFallbackSymbols.valueOfOrNull(name);
+                if (symbol == null) return Optional.empty();
+                new NativeInvocationPermission(libName).checkGuard(null);
+                return Optional.of(funcs.getAtIndex(ADDRESS, symbol.ordinal()));
+            };
             final SymbolLookup finalLookup = lookup;
             lookup = name -> {
                 Objects.requireNonNull(name);
@@ -125,6 +129,14 @@ public final class SystemLookup implements SymbolLookup {
         }
 
         return lookup;
+    }
+
+    private static String libraryName(Path path) {
+        try {
+            return path.toRealPath().toString();
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
     }
 
     private static SymbolLookup lookup(NativeLibrary lib) {
@@ -137,7 +149,9 @@ public final class SystemLookup implements SymbolLookup {
                     return Optional.empty();
                 } else {
                     new NativeInvocationPermission(lib.name()).checkGuard(null);
-                    return Optional.of(MemorySegment.ofAddress(addr));
+                    return AccessController.doPrivileged((PrivilegedAction<Optional<MemorySegment>>) () -> {
+                        return Optional.of(MemorySegment.ofAddress(addr));
+                    });
                 }
                         
             } catch (NoSuchMethodException e) {

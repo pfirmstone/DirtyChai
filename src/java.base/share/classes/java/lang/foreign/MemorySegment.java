@@ -50,6 +50,8 @@ import java.util.Optional;
 import java.util.Spliterator;
 import java.util.function.Consumer;
 import java.util.stream.Stream;
+import java.security.AccessController;
+import java.security.PrivilegedAction;
 
 /**
  * A memory segment provides access to a contiguous region of memory.
@@ -1549,12 +1551,14 @@ public sealed interface MemorySegment permits AbstractMemorySegmentImpl {
 
     /**
      * A zero-length native segment modelling the {@code NULL} address. Equivalent to
-     * {@code MemorySegment.ofAddress(0L)}.
+     * {@code MemorySegment.ofAddress(0L)}, But without the permission check.
      * <p>
      * The {@linkplain MemorySegment#maxByteAlignment() maximum byte alignment} for
      * the {@code NULL} segment is of 2<sup>62</sup>.
      */
-    MemorySegment NULL = MemorySegment.ofAddress(0L);
+    // Not ofAddress(0L): its permission check would run in the static initialiser,
+    // where a denial fails initialisation of MemorySegment for every later caller.
+    MemorySegment NULL = SegmentFactories.makeNativeSegmentUnchecked(0L, 0);
 
     /**
      * Creates a zero-length native segment from the given
