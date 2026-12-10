@@ -464,6 +464,20 @@ replay needs them is not checked; the test replay passes in the recorded runs wi
 above would capture all three; that it does is not tested. The instrumented source and results were in
 `~/claude-scratch-dirtychai-20261208` on the Linux box; the checkout there was not touched.
 
+**Test written (Zone T, 2026-12-08):** `ai/au/zeus/jdk/authorization/tool/SecurityPolicyWriterIterationTest`.
+Audits the same loopback workload from 16 differently named class directories and requires both
+`ephemeralPortRange` reads in the `jrt:/java.base/java.net.SocketPermission` grant of every written
+policy, plus a replay that evaluates an in-range listen under the standard SM. Against the unmodified
+writer on Linux x86_64 it **fails**: 15 of 16 directories lack the reads in one run and 14 of 16 in
+another, and the replay dies with `ExceptionInInitializerError` in 11 of those. Against a scratch
+mutation (a dry fixpoint pass before the write loop, not a proposed change) it **passes** 16 of 16, twice.
+Not run on Windows or macOS. It does not assert the `InetAddressCachePolicy` and `InetAddress` grants,
+which nothing shows to be required. Separate observation from writing it: a recorded in-range listen
+port that the `localhost:0` grant already implies is dropped from the written policy, so a replay that
+listens on a port above the host's ephemeral range (above 60999 on this Linux box) is denied; the audit
+never saw that port, so this may be intended, but a policy audited on one random port covers a
+different set of ports each time.
+
 ### 7.6 Checked, no finding
 
 - Removed-line scan over `src/`: one hit, a CDS `assert` in `hotspot/share/classfile/moduleEntry.cpp`.

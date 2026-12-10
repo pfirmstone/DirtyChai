@@ -54,6 +54,12 @@ import java.util.List;
  * floored.  If jitter is later added, that one check is the one to revisit;
  * the rate bound and the minimum step still hold.
  *
+ * This test can fail when the machine is busy.  A coarse run must see at
+ * least 5 distinct clock values in its window; if the sampling thread is not
+ * scheduled for most of a 30 ms window it sees fewer and reports "the clock
+ * did not advance".  Seen once, 2026-12-10, in the -Xint run during a tierAI
+ * run on Windows (4 distinct values); 10 reruns on their own all passed.
+ *
  * <h2>Negative controls (AI_POLICY.md 5.3)</h2>
  * The mutation is the absence of the feature: no coarsening exists in the
  * built JDK yet, so the property is ignored.
