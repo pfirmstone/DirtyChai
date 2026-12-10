@@ -36,6 +36,7 @@ import java.io.OutputStream;
 import java.io.PrintStream;
 import java.lang.annotation.Annotation;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.Linker;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.lang.invoke.StringConcatFactory;
@@ -2482,6 +2483,14 @@ public final class System {
         Unsafe.getUnsafe().ensureClassInitialized(KeepAliveCache.class);
         Unsafe.getUnsafe().ensureClassInitialized(Poller.class);
         Unsafe.getUnsafe().ensureClassInitialized(ThreadPool.class);
+        Unsafe.getUnsafe().ensureClassInitialized(MemorySegment.class);
+        try {
+            Linker.nativeLinker().defaultLookup(); // initialize default linker lookup
+        } catch (UnsupportedOperationException t) {
+            logInitException(false, false,
+            "default native Linker lookup not supported", t);
+        }
+                
         try {
             Class.forName("java.nio.BufferCleaner", true, null);
             Class.forName("sun.nio.fs.Cancellable", true, null);
