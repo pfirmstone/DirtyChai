@@ -24,6 +24,7 @@
  */
 package jdk.internal.foreign.abi;
 
+import au.zeus.jdk.authorization.guards.NativeInvocationPermission;
 import jdk.internal.foreign.SystemLookup;
 import jdk.internal.foreign.Utils;
 import jdk.internal.foreign.abi.aarch64.linux.LinuxAArch64Linker;
@@ -55,6 +56,8 @@ import java.lang.foreign.UnionLayout;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
+import java.security.AccessController;
+import java.security.PrivilegedAction;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -127,6 +130,10 @@ public abstract sealed class AbstractLinker implements Linker permits LinuxAArch
     @Override
     @CallerSensitive
     public final MemorySegment upcallStub(MethodHandle target, FunctionDescriptor function, Arena arena, Linker.Option... options) {
+        SecurityManager sm = System.getSecurityManager();
+        if (sm != null) {
+            sm.checkPermission(new NativeInvocationPermission("upcall-stub"));
+        }
         Reflection.ensureNativeAccess(Reflection.getCallerClass(), Linker.class, "upcallStub", false);
         Objects.requireNonNull(arena);
         Objects.requireNonNull(target);
@@ -323,9 +330,11 @@ public abstract sealed class AbstractLinker implements Linker permits LinuxAArch
             case SequenceLayout sl -> MemoryLayout.sequenceLayout(sl.elementCount(), stripNames(sl.elementLayout()));
             case AddressLayout al -> {
                 var stripped = al.withoutName();
+                final var strip = stripped;
                 var target = al.targetLayout();
                 if (target.isPresent())
-                    stripped = stripped.withTargetLayout(stripNames(target.get()));
+                    stripped = AccessController.doPrivileged((PrivilegedAction<AddressLayout>) () ->
+                        strip.withTargetLayout(stripNames(target.get())));
                 yield stripped;
             }
             default -> ml.withoutName(); // ValueLayout and PaddingLayout

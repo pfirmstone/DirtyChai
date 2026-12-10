@@ -29,6 +29,8 @@ import jdk.internal.foreign.Utils;
 
 import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
+import java.security.AccessController;
+import java.security.PrivilegedAction;
 
 public final class UpcallStubs {
 
@@ -53,12 +55,14 @@ public final class UpcallStubs {
 
     @SuppressWarnings("restricted")
     static MemorySegment makeUpcall(long entry, Arena arena) {
-        MemorySessionImpl.toMemorySession(arena).addOrCleanupIfFail(new MemorySessionImpl.ResourceList.ResourceCleanup() {
+        MemorySessionImpl session = MemorySessionImpl.toMemorySession(arena);
+        session.addOrCleanupIfFail(new MemorySessionImpl.ResourceList.ResourceCleanup() {
             @Override
             public void cleanup() {
                 freeUpcallStub(entry);
             }
         });
-        return MemorySegment.ofAddress(entry).reinterpret(arena, null); // restricted
+        return AccessController.doPrivileged((PrivilegedAction<MemorySegment>) () -> 
+            MemorySegment.ofAddress(entry).reinterpret(session.asArena(), null)); // restricted
     }
 }

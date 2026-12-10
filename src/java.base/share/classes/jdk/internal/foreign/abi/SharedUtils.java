@@ -57,6 +57,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.ref.Reference;
 import java.nio.ByteOrder;
+import java.security.AccessController;
+import java.security.PrivilegedAction;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.Objects;
@@ -83,8 +85,8 @@ public final class SharedUtils {
     private static final MethodHandle MH_CHECK_CAPTURE_SEGMENT;
 
     @SuppressWarnings("restricted")
-    public static final AddressLayout C_POINTER = ADDRESS
-            .withTargetLayout(MemoryLayout.sequenceLayout(Long.MAX_VALUE, JAVA_BYTE));
+    public static final AddressLayout C_POINTER = AccessController.doPrivileged((PrivilegedAction<AddressLayout>) () ->
+        ADDRESS.withTargetLayout(MemoryLayout.sequenceLayout(Long.MAX_VALUE, JAVA_BYTE)));
 
     public static final Arena DUMMY_ARENA = new Arena() {
         @Override
