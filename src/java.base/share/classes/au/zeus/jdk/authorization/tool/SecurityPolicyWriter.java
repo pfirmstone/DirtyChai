@@ -62,9 +62,11 @@ import java.util.Map.Entry;
 import java.util.Objects;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ConcurrentSkipListSet;
+import java.util.concurrent.PriorityBlockingQueue;
 import java.util.function.Function;
 import java.lang.System.Logger;
 import java.lang.System.Logger.Level;
@@ -149,6 +151,38 @@ import au.zeus.jdk.authorization.policy.CodeSourceKey;
  */
 @SuppressWarnings({"removal", "serial"})
 public class SecurityPolicyWriter extends CombinerSecurityManager{
+
+    private static final class DomainPermissionTuple implements Comparable<DomainPermissionTuple>{
+        private static final PermissionComparator PERMISSION = new PermissionComparator();
+        private static final AtomicInteger COUNTER = new AtomicInteger(0);
+        private final ProtectionDomain domain;
+        private final Permission permission;
+        private final int id;
+
+        DomainPermissionTuple(ProtectionDomain domain, Permission permission) {
+            this.domain = domain;
+            this.permission = permission;
+            id = COUNTER.getAndIncrement();
+        }
+
+        ProtectionDomain getDomain() {
+            return domain;
+        }
+
+        Permission getPermission() {
+            return permission;
+        }
+
+        @Override
+        public int compareTo(DomainPermissionTuple other) {
+            if (domain.hashCode() < other.domain.hashCode()) return -1;
+            if (domain.hashCode() > other.domain.hashCode()) return 1;
+            int permcompare = PERMISSION.compare(permission, other.permission);
+            if (permcompare != 0) return permcompare;
+            return Integer.compare(id, other.id);
+        }
+    
+    }
     
     private static Logger logger;
     private static final Object loggerLock = new Object();
@@ -168,6 +202,7 @@ public class SecurityPolicyWriter extends CombinerSecurityManager{
     }
     // Use concurrent collections to avoid deadlock from recursive calls.
     private final ConcurrentMap<ProtectionDomain, Collection<Permission>> domainPermissions;
+    private final ConcurrentSkipListSet<DomainPermissionTuple> permissionQueue = new ConcurrentSkipListSet<>();
     private static KeyStore keyStore = null;
     private static final Object keyStoreLock = new Object();
     private final ConcurrentMap<Certificate,String> aliases;
@@ -386,7 +421,11 @@ public class SecurityPolicyWriter extends CombinerSecurityManager{
 		Collection<Permission> existed = domainPermissions.putIfAbsent(pd, perms);
 		if (existed != null) perms = existed;
 	    }
-	if (!(p instanceof AllPermission)) perms.add(p);
+	    if (!(p instanceof AllPermission)) {
+            if (perms.add(p)) {
+                permissionQueue.add(new DomainPermissionTuple(pd, p));
+            }
+        }
         return true;
     }
     
@@ -446,26 +485,25 @@ public class SecurityPolicyWriter extends CombinerSecurityManager{
                     StringBuilder grant = new StringBuilder(1024);
                     Set<String> written = new HashSet<>();// to avoid duplicate permission lines in a grant block
                     List<String> toAppend = new ArrayList<>();
-                    Iterator<Entry<ProtectionDomain,Collection<Permission>>> it 
-                            = domainPermissions.entrySet().iterator();
-                    while (it.hasNext()){
+                    Collection<Permission> permsToPrint = new ArrayList<>(32);
+                    DomainPermissionTuple dpt = permissionQueue.pollFirst();
+                    ProtectionDomain pd;
+                    Permission pm;
+                    while (dpt != null){
                         grant.setLength(0);
                         written.clear();
                         toAppend.clear();
-                        Entry<ProtectionDomain,Collection<Permission>> entry = it.next();
+                        permsToPrint.clear();
+                        PermissionCollection<Permission> pc = new Permissions();
+                        do {
+                            pd = dpt.getDomain();
+                            pm = dpt.getPermission();
+                            if (POLICY != null && POLICY.implies(pd, pm) || pc.implies(pm)) continue;
+                            pc.add(pm);
+                            permsToPrint.add(pm);
+                        } while ((dpt = permissionQueue.pollFirst()) != null && dpt.getDomain().equals(pd));
+                        if (permsToPrint.isEmpty()) continue;
                         try {
-                            ProtectionDomain pd = entry.getKey();
-                            Collection<Permission> perms = entry.getValue();
-                            Collection<Permission> permsToPrint = new ArrayList<Permission>();
-                            PermissionCollection<Permission> pc = new Permissions();
-                            Iterator<Permission> pIt = perms.iterator();
-                            while (pIt.hasNext()){
-                                Permission p = pIt.next();
-                                if (POLICY != null && POLICY.implies(pd, p) || pc.implies(p)) continue;
-                                pc.add(p);
-                                permsToPrint.add(p);
-                            }
-                            if (permsToPrint.isEmpty()) continue;
                             CodeSource cs = null; 
                             Principal [] principals = null;
                             try {
@@ -624,7 +662,7 @@ public class SecurityPolicyWriter extends CombinerSecurityManager{
                             grant.append("};\n\n");
                             pw.write(grant.toString());
                         } catch (RuntimeException ex) {
-                            pw.write("// grant not recorded: " + oneLine(String.valueOf(entry.getKey())) + " (" + oneLine(ex.toString()) + ")\n\n");
+                            pw.write("// grant not recorded: " + oneLine(String.valueOf(pd)) + " (" + oneLine(ex.toString()) + ")\n\n");
                             getLogger().log(Level.ERROR, "Unable to write grant to policy file", ex);
                         }
                     }
